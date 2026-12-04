@@ -51,7 +51,20 @@ Only scan targets you are authorized to scan (localhost or the provided containe
 ## 📁 Files
 | File | Role |
 |------|------|
-| `net_probe.py` | Main script |
+| `net_probe.py` | CLI entry point: arguments and `main()` |
+| `scanner.py` | Socket logic: TCP/UDP scans, banners, HTTP, DNS, threads |
+| `utils.py` | Helpers: port ranges, random order, delay, source IP, vulnerability check |
+| `reporter.py` | Output: console lines, target header, JSON report |
 | `requirements.txt` | Dependencies (standard library only) |
 | `.gitignore` | Ignores `venv/` and caches |
 | `README.md` | This documentation |
+
+## 🧩 Architecture
+```
+net_probe.py  (CLI)
+   │
+   ▼
+scanner.py  ──▶  reporter.py  ──▶  utils.py
+   └──────────────────────────────▶  utils.py
+```
+Imports only go in one direction, so there is no circular import.
