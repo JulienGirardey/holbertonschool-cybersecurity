@@ -6,6 +6,8 @@ IP address for open ports using only the standard ``socket`` library.
 """
 import socket
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Optional
 
 VERSION = "1.0"
 CONNECT_TIMEOUT_SECONDS = 1.0
@@ -18,6 +20,7 @@ HTTP_PROBE = b"HEAD / HTTP/1.0\r\n\r\n"
 UNKNOWN_SERVICE = "Unknown"
 MIN_PORT = 1
 MAX_PORT = 65535
+MAX_THREADS = 50
 
 
 def check_port(ip: str, port: int) -> bool:
@@ -112,16 +115,32 @@ def is_valid_port_range(start_port: int, end_port: int) -> bool:
     return MIN_PORT <= start_port <= end_port <= MAX_PORT
 
 
-def scan_ports(ip: str, start_port: int, end_port: int) -> list:
-    """Scan a range of TCP ports sequentially and grab their banners.
+def scan_single_port(ip: str, port: int) -> Optional[dict]:
+    """Scan one TCP port and grab its banner if it is open.
 
-    Each open port is printed as soon as it is found.
+    This is the unit of work submitted to the thread pool.
+
+    Input: ip (str) is the target IP address or hostname,
+           port (int) is the TCP port to scan.
+    Output: {"port": int, "service": str} if the port is open,
+            None if it is closed or filtered.
+    """
+    if not check_port(ip, port):
+        return None
+    return {"port": port, "service": get_banner(ip, port)}
+
+
+def scan_ports(ip: str, start_port: int, end_port: int) -> list:
+    """Scan a range of TCP ports in parallel and grab their banners.
+
+    Ports are scanned by a pool of at most MAX_THREADS threads. Each
+    open port is printed as soon as its result comes back.
 
     Input: ip (str) is the target IP address or hostname,
            start_port (int) and end_port (int) are the inclusive
            bounds of the range to scan.
     Output: list of dicts {"port": int, "service": str}, one per
-            open port, in ascending port order. An empty list is
+            open port, sorted by port number. An empty list is
             returned if the port range is invalid.
     """
     if not is_valid_port_range(start_port, end_port):
@@ -130,12 +149,20 @@ def scan_ports(ip: str, start_port: int, end_port: int) -> list:
         return []
     print(f"Scanning {ip} from {start_port} to {end_port}...")
     open_ports = []
-    for port in range(start_port, end_port + 1):
-        if check_port(ip, port):
-            service = get_banner(ip, port)
-            print(f"[+] Port {port} Open: {service}")
-            open_ports.append({"port": port, "service": service})
-    return open_ports
+    with ThreadPoolExecutor(max_workers=MAX_THREADS) as executor:
+        pending_scans = [
+            executor.submit(scan_single_port, ip, port)
+            for port in range(start_port, end_port + 1)
+        ]
+        for finished_scan in as_completed(pending_scans):
+            try:
+                result = finished_scan.result()
+            except Exception:
+                continue
+            if result is not None:
+                print(f"[+] Port {result['port']} Open: {result['service']}")
+                open_ports.append(result)
+    return sorted(open_ports, key=lambda entry: entry["port"])
 
 
 def get_subnet_prefix(subnet: str) -> str:
