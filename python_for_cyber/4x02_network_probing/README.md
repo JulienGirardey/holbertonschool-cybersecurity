@@ -30,6 +30,7 @@ NetProbe v1.0 initialized...
 | `-p`, `--ports` | Port range, e.g. `1-1000` or `80` | `1-1024` |
 | `-o`, `--output` | Save the results to a JSON file | none |
 | `-d`, `--delay` | Seconds to sleep before each scan attempt (stealth) | `0` |
+| `-r`, `--random` | Scan the ports in random order (stealth) | off |
 
 ## 📄 JSON report
 ```json

@@ -7,6 +7,7 @@ IP address for open ports using only the standard ``socket`` library.
 import argparse
 import json
 import math
+import random
 import socket
 import sys
 import time
@@ -259,8 +260,26 @@ def scan_single_port(ip: str, port: int,
     return {"port": port, "service": get_service_info(ip, port)}
 
 
+def build_port_list(start_port: int, end_port: int,
+                    randomize: bool = False) -> list:
+    """Build the list of ports to scan, optionally in random order.
+
+    Scanning 21, 22, 23... in sequence is easy for a firewall to spot;
+    a shuffled order looks less like a scan.
+
+    Input: start_port (int) and end_port (int), the inclusive bounds;
+           randomize (bool), True to shuffle the ports.
+    Output: list of ints, every port of the range exactly once.
+    """
+    ports_to_scan = list(range(start_port, end_port + 1))
+    if randomize:
+        random.shuffle(ports_to_scan)
+    return ports_to_scan
+
+
 def scan_ports(ip: str, start_port: int, end_port: int,
-               delay: Optional[float] = None) -> list:
+               delay: Optional[float] = None,
+               randomize: bool = False) -> list:
     """Scan a range of TCP ports in parallel and grab their banners.
 
     Ports are scanned by a pool of at most MAX_THREADS threads. Each
@@ -270,7 +289,8 @@ def scan_ports(ip: str, start_port: int, end_port: int,
            start_port (int) and end_port (int) are the inclusive
            bounds of the range to scan,
            delay (float) is the pause in seconds before each attempt;
-           when None, the module setting scan_delay_seconds is used.
+           when None, the module setting scan_delay_seconds is used,
+           randomize (bool) is True to scan the ports in random order.
     Output: list of dicts {"port": int, "service": str}, one per
             open port, sorted by port number. An empty list is
             returned if the port range is invalid.
@@ -280,11 +300,14 @@ def scan_ports(ip: str, start_port: int, end_port: int,
               file=sys.stderr)
         return []
     print(f"Scanning {ip} from {start_port} to {end_port}...")
+    if randomize:
+        print("Scanning ports randomly...")
+    ports_to_scan = build_port_list(start_port, end_port, randomize)
     open_ports = []
     with ThreadPoolExecutor(max_workers=MAX_THREADS) as executor:
         pending_scans = [
             executor.submit(scan_single_port, ip, port, delay)
-            for port in range(start_port, end_port + 1)
+            for port in ports_to_scan
         ]
         for finished_scan in as_completed(pending_scans):
             try:
@@ -402,8 +425,8 @@ def parse_arguments() -> argparse.Namespace:
     """Define and parse the NetProbe command-line arguments.
 
     Input: none (reads sys.argv).
-    Output: an argparse.Namespace with target, ports, output
-            and delay.
+    Output: an argparse.Namespace with target, ports, output,
+            delay and random.
     """
     parser = argparse.ArgumentParser(
         description="NetProbe: TCP port scanner with banner grabbing.")
@@ -416,6 +439,8 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("-d", "--delay", type=float, default=NO_DELAY,
                         help="seconds to sleep before each scan attempt "
                              "(stealth mode, default: 0)")
+    parser.add_argument("-r", "--random", action="store_true",
+                        help="scan the ports in random order")
     return parser.parse_args()
 
 
@@ -423,7 +448,8 @@ def main() -> int:
     """Run NetProbe from the command line.
 
     Input: command-line arguments -t/--target, -p/--ports,
-           -o/--output and -d/--delay (see parse_arguments()).
+           -o/--output, -d/--delay and -r/--random
+           (see parse_arguments()).
     Output: returns 0 on success, 1 on error (used as the exit code).
     """
     global scan_delay_seconds
@@ -437,8 +463,11 @@ def main() -> int:
         scan_delay_seconds = arguments.delay
         start_port, end_port = parse_port_range(arguments.ports)
         wait_before_packet()
+        scan_options = {"delay": arguments.delay}
+        if arguments.random:
+            scan_options["randomize"] = True
         scan_results = scan_ports(arguments.target, start_port, end_port,
-                                  delay=arguments.delay)
+                                  **scan_options)
         if arguments.output:
             report = build_report(scan_results)
             if not save_json_report(report, arguments.output):
