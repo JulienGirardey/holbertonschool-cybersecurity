@@ -55,17 +55,34 @@ NO_DELAY = 0.0
 scan_delay_seconds = NO_DELAY
 
 
-def check_port(ip: str, port: int) -> bool:
+def wait_before_packet(delay: Optional[float] = None) -> None:
+    """Sleep before sending a packet, to slow the scan down (stealth).
+
+    Input: delay (float), the pause in seconds; when None, the module
+           setting scan_delay_seconds (set by -d/--delay) is used.
+    Output: none. Prints a [DEBUG] line and sleeps if delay > 0.
+    """
+    if delay is None:
+        delay = scan_delay_seconds
+    if delay > 0:
+        print(f"[DEBUG] Sleeping {delay}s before next packet...")
+        time.sleep(delay)
+
+
+def check_port(ip: str, port: int, delay: Optional[float] = None) -> bool:
     """Check whether a TCP port is open on a target host.
 
     A port is considered open when the TCP three-way handshake
     completes, i.e. when ``connect()`` succeeds.
 
     Input: ip (str) is the target IP address or hostname,
-           port (int) is the TCP port number to test (1-65535).
+           port (int) is the TCP port number to test (1-65535),
+           delay (float) is the stealth pause before the attempt;
+           when None, scan_delay_seconds is used (0 by default).
     Output: True if the connection succeeds, False if it is refused,
             times out, or fails for any other network reason.
     """
+    wait_before_packet(delay)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_socket:
             tcp_socket.settimeout(CONNECT_TIMEOUT_SECONDS)
@@ -237,12 +254,7 @@ def scan_single_port(ip: str, port: int,
     Output: {"port": int, "service": str} if the port is open,
             None if it is closed or filtered.
     """
-    if delay is None:
-        delay = scan_delay_seconds
-    if delay > 0:
-        print(f"[DEBUG] Sleeping {delay}s before next packet...")
-        time.sleep(delay)
-    if not check_port(ip, port):
+    if not check_port(ip, port, delay):
         return None
     return {"port": port, "service": get_service_info(ip, port)}
 
@@ -424,6 +436,7 @@ def main() -> int:
             raise ValueError(f"invalid delay '{arguments.delay}'")
         scan_delay_seconds = arguments.delay
         start_port, end_port = parse_port_range(arguments.ports)
+        wait_before_packet()
         scan_results = scan_ports(arguments.target, start_port, end_port)
         if arguments.output:
             report = build_report(scan_results)
