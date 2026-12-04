@@ -24,6 +24,9 @@ BANNER_TIMEOUT_SECONDS = 2.0
 BANNER_BUFFER_SIZE = 1024
 HTTP_PROBE = b"HEAD / HTTP/1.0\r\n\r\n"
 UNKNOWN_SERVICE = "Unknown"
+HTTP_PORT = 80
+HTTP_MAX_RESPONSE_BYTES = 8192
+HTTP_HEADERS_END = b"\r\n\r\n"
 MIN_PORT = 1
 MAX_PORT = 65535
 MAX_THREADS = 50
@@ -138,11 +141,85 @@ def parse_banner(raw_data: bytes) -> str:
     if not lines:
         return UNKNOWN_SERVICE
     if lines[0].startswith("HTTP/"):
-        for line in lines[1:]:
-            header_name, _, header_value = line.partition(":")
-            if header_name.strip().lower() == "server" and header_value:
-                return header_value.strip()
+        server_header = extract_server_header(raw_data)
+        if server_header:
+            return server_header
     return lines[0]
+
+
+def extract_server_header(raw_response: bytes) -> str:
+    """Read the value of the "Server" header in an HTTP response.
+
+    Only the header block (before the first blank line) is searched,
+    and the header name is matched case-insensitively.
+
+    Input: raw_response (bytes), the raw HTTP response.
+    Output: the header value (str), e.g. "nginx/1.18.0",
+            or "" if there is no Server header.
+    """
+    text = raw_response.decode("utf-8", errors="ignore")
+    header_block = text.split("\r\n\r\n", 1)[0]
+    for line in header_block.splitlines()[1:]:
+        header_name, separator, header_value = line.partition(":")
+        if separator and header_name.strip().lower() == "server":
+            return header_value.strip()
+    return ""
+
+
+def build_http_request(ip: str) -> bytes:
+    """Build the HTTP/1.1 GET request sent to a web server.
+
+    HTTP/1.1 requires a Host header, so the target IP is used.
+
+    Input: ip (str), the target IP address or hostname.
+    Output: the request (bytes), "GET / HTTP/1.1" followed by
+            "Host: <ip>" and a blank line, with CRLF line endings.
+    """
+    request = f"GET / HTTP/1.1\r\nHost: {ip}\r\n\r\n"
+    return request.encode("ascii", errors="ignore")
+
+
+def receive_http_headers(tcp_socket: socket.socket) -> bytes:
+    """Read an HTTP response until the end of its headers.
+
+    Reading stops at the blank line that ends the headers, when the
+    server closes the connection, on timeout, or after
+    HTTP_MAX_RESPONSE_BYTES bytes.
+
+    Input: tcp_socket, a connected socket that already sent a request.
+    Output: the bytes received (may be b"").
+    """
+    response = b""
+    while len(response) < HTTP_MAX_RESPONSE_BYTES:
+        chunk = receive_data(tcp_socket)
+        if not chunk:
+            break
+        response += chunk
+        if HTTP_HEADERS_END in response:
+            break
+    return response
+
+
+def get_http_server(ip: str, port: int = HTTP_PORT) -> str:
+    """Send an HTTP GET request and return the "Server" header.
+
+    Input: ip (str) is the target IP address or hostname,
+           port (int) is the web port to inspect (80 by default).
+    Output: the Server header value (str), e.g. "nginx/1.18.0",
+            or "Unknown" if the request fails or there is no header.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_socket:
+            tcp_socket.settimeout(BANNER_TIMEOUT_SECONDS)
+            bind_to_source_ip(tcp_socket)
+            tcp_socket.connect((ip, port))
+            tcp_socket.sendall(build_http_request(ip))
+            response = receive_http_headers(tcp_socket)
+    except (socket.timeout, ConnectionRefusedError):
+        return UNKNOWN_SERVICE
+    except (OSError, OverflowError, TypeError, AttributeError):
+        return UNKNOWN_SERVICE
+    return extract_server_header(response) or UNKNOWN_SERVICE
 
 
 def get_banner(ip: str, port: int) -> str:
@@ -190,10 +267,16 @@ def get_service_info(ip: str, port: int) -> str:
 
     Input: ip (str) is the target IP address or hostname,
            port (int) is the open TCP port.
-    Output: the banner (str) if the service sent one; otherwise the
-            guessed name followed by " (Guessed)", e.g. "HTTP (Guessed)";
-            "Unknown" if neither works.
+    Output: on port 80, "HTTP (<Server header>)" when the web server
+            sends one, e.g. "HTTP (nginx/1.18.0)"; otherwise the banner
+            (str) if the service sent one; otherwise the guessed name
+            followed by " (Guessed)", e.g. "HTTP (Guessed)";
+            "Unknown" if nothing works.
     """
+    if port == HTTP_PORT:
+        server_version = get_http_server(ip, port)
+        if server_version != UNKNOWN_SERVICE:
+            return f"HTTP ({server_version})"
     banner = get_banner(ip, port)
     if banner and banner != UNKNOWN_SERVICE:
         return banner
