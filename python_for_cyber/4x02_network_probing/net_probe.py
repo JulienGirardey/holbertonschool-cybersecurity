@@ -21,6 +21,23 @@ UNKNOWN_SERVICE = "Unknown"
 MIN_PORT = 1
 MAX_PORT = 65535
 MAX_THREADS = 50
+COMMON_PORTS = {
+    21: "FTP",
+    22: "SSH",
+    23: "Telnet",
+    25: "SMTP",
+    53: "DNS",
+    80: "HTTP",
+    110: "POP3",
+    143: "IMAP",
+    443: "HTTPS",
+    445: "SMB",
+    3306: "MySQL",
+    3389: "RDP",
+    5432: "PostgreSQL",
+    6379: "Redis",
+    8080: "HTTP-Alt",
+}
 
 
 def check_port(ip: str, port: int) -> bool:
@@ -104,6 +121,37 @@ def get_banner(ip: str, port: int) -> str:
         return UNKNOWN_SERVICE
 
 
+def guess_service(port: int) -> str:
+    """Guess the service name from a well-known port number.
+
+    This is unreliable (any service can listen on any port) and is
+    only used when the service sent no banner.
+
+    Input: port (int), the TCP port number.
+    Output: the common service name (str), e.g. "HTTP" for 80,
+            or "Unknown" if the port is not in COMMON_PORTS.
+    """
+    return COMMON_PORTS.get(port, UNKNOWN_SERVICE)
+
+
+def get_service_info(ip: str, port: int) -> str:
+    """Identify the service on an open port, by banner or by guess.
+
+    Input: ip (str) is the target IP address or hostname,
+           port (int) is the open TCP port.
+    Output: the banner (str) if the service sent one; otherwise the
+            guessed name followed by " (Guessed)", e.g. "HTTP (Guessed)";
+            "Unknown" if neither works.
+    """
+    banner = get_banner(ip, port)
+    if banner and banner != UNKNOWN_SERVICE:
+        return banner
+    guessed_name = guess_service(port)
+    if guessed_name == UNKNOWN_SERVICE:
+        return UNKNOWN_SERVICE
+    return f"{guessed_name} (Guessed)"
+
+
 def is_valid_port_range(start_port: int, end_port: int) -> bool:
     """Check that a port range is made of valid, ordered port numbers.
 
@@ -127,7 +175,7 @@ def scan_single_port(ip: str, port: int) -> Optional[dict]:
     """
     if not check_port(ip, port):
         return None
-    return {"port": port, "service": get_banner(ip, port)}
+    return {"port": port, "service": get_service_info(ip, port)}
 
 
 def scan_ports(ip: str, start_port: int, end_port: int) -> list:
