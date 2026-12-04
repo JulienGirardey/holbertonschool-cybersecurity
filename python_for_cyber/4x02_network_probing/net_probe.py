@@ -52,6 +52,7 @@ VULNERABLE_SIGNATURES = [
 VULNERABLE_TAG = "[VULNERABLE]"
 DEFAULT_PORT_RANGE = "1-1024"
 NO_DELAY = 0.0
+scan_delay_seconds = NO_DELAY
 
 
 def check_port(ip: str, port: int) -> bool:
@@ -222,7 +223,7 @@ def is_valid_port_range(start_port: int, end_port: int) -> bool:
 
 
 def scan_single_port(ip: str, port: int,
-                     delay: float = NO_DELAY) -> Optional[dict]:
+                     delay: Optional[float] = None) -> Optional[dict]:
     """Scan one TCP port and grab its banner if it is open.
 
     This is the unit of work submitted to the thread pool. When a
@@ -231,10 +232,13 @@ def scan_single_port(ip: str, port: int,
 
     Input: ip (str) is the target IP address or hostname,
            port (int) is the TCP port to scan,
-           delay (float) is the pause in seconds before the attempt.
+           delay (float) is the pause in seconds before the attempt;
+           when None, the module setting scan_delay_seconds is used.
     Output: {"port": int, "service": str} if the port is open,
             None if it is closed or filtered.
     """
+    if delay is None:
+        delay = scan_delay_seconds
     if delay > 0:
         print(f"[DEBUG] Sleeping {delay}s before next packet...")
         time.sleep(delay)
@@ -244,7 +248,7 @@ def scan_single_port(ip: str, port: int,
 
 
 def scan_ports(ip: str, start_port: int, end_port: int,
-               delay: float = NO_DELAY) -> list:
+               delay: Optional[float] = None) -> list:
     """Scan a range of TCP ports in parallel and grab their banners.
 
     Ports are scanned by a pool of at most MAX_THREADS threads. Each
@@ -253,7 +257,8 @@ def scan_ports(ip: str, start_port: int, end_port: int,
     Input: ip (str) is the target IP address or hostname,
            start_port (int) and end_port (int) are the inclusive
            bounds of the range to scan,
-           delay (float) is the pause in seconds before each attempt.
+           delay (float) is the pause in seconds before each attempt;
+           when None, the module setting scan_delay_seconds is used.
     Output: list of dicts {"port": int, "service": str}, one per
             open port, sorted by port number. An empty list is
             returned if the port range is invalid.
@@ -409,6 +414,7 @@ def main() -> int:
            -o/--output and -d/--delay (see parse_arguments()).
     Output: returns 0 on success, 1 on error (used as the exit code).
     """
+    global scan_delay_seconds
     arguments = parse_arguments()
     try:
         print(f"NetProbe v{VERSION} initialized...")
@@ -416,9 +422,9 @@ def main() -> int:
             return 0
         if not math.isfinite(arguments.delay) or arguments.delay < 0:
             raise ValueError(f"invalid delay '{arguments.delay}'")
+        scan_delay_seconds = arguments.delay
         start_port, end_port = parse_port_range(arguments.ports)
-        scan_results = scan_ports(arguments.target, start_port, end_port,
-                                  arguments.delay)
+        scan_results = scan_ports(arguments.target, start_port, end_port)
         if arguments.output:
             report = build_report(scan_results)
             if not save_json_report(report, arguments.output):
