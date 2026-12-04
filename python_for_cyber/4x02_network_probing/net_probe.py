@@ -12,6 +12,10 @@ CONNECT_TIMEOUT_SECONDS = 1.0
 SWEEP_PORT = 80
 FIRST_HOST = 1
 LAST_HOST = 254
+BANNER_TIMEOUT_SECONDS = 2.0
+BANNER_BUFFER_SIZE = 1024
+HTTP_PROBE = b"HEAD / HTTP/1.0\r\n\r\n"
+UNKNOWN_SERVICE = "Unknown"
 
 
 def check_port(ip: str, port: int) -> bool:
@@ -34,6 +38,66 @@ def check_port(ip: str, port: int) -> bool:
         return False
     except (OSError, OverflowError, TypeError):
         return False
+
+
+def receive_data(tcp_socket: socket.socket) -> bytes:
+    """Read up to BANNER_BUFFER_SIZE bytes from a connected socket.
+
+    Input: tcp_socket, an already connected TCP socket with a timeout.
+    Output: the bytes received, or b"" on timeout or closed connection.
+    """
+    try:
+        return tcp_socket.recv(BANNER_BUFFER_SIZE)
+    except (socket.timeout, OSError):
+        return b""
+
+
+def parse_banner(raw_data: bytes) -> str:
+    """Turn raw bytes received from a service into a readable banner.
+
+    For an HTTP response, the value of the "Server" header is returned
+    when present. Otherwise the first non-empty line is returned.
+
+    Input: raw_data (bytes) received from the service.
+    Output: the banner (str) without newlines, or "Unknown" if empty.
+    """
+    text = raw_data.decode("utf-8", errors="ignore")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return UNKNOWN_SERVICE
+    if lines[0].startswith("HTTP/"):
+        for line in lines[1:]:
+            header_name, _, header_value = line.partition(":")
+            if header_name.strip().lower() == "server" and header_value:
+                return header_value.strip()
+    return lines[0]
+
+
+def get_banner(ip: str, port: int) -> str:
+    """Grab the banner of the service listening on a TCP port.
+
+    The function first waits for the service to talk (SSH, FTP, SMTP
+    send a banner on connect). If nothing comes, it sends a generic
+    HTTP HEAD probe and reads the answer.
+
+    Input: ip (str) is the target IP address or hostname,
+           port (int) is the open TCP port to probe.
+    Output: the service banner (str) stripped of newlines,
+            or "Unknown" if no banner could be read.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_socket:
+            tcp_socket.settimeout(BANNER_TIMEOUT_SECONDS)
+            tcp_socket.connect((ip, port))
+            raw_data = receive_data(tcp_socket)
+            if not raw_data:
+                tcp_socket.sendall(HTTP_PROBE)
+                raw_data = receive_data(tcp_socket)
+            return parse_banner(raw_data)
+    except (socket.timeout, ConnectionRefusedError):
+        return UNKNOWN_SERVICE
+    except (OSError, OverflowError, TypeError):
+        return UNKNOWN_SERVICE
 
 
 def get_subnet_prefix(subnet: str) -> str:
