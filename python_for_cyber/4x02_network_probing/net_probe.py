@@ -76,9 +76,10 @@ def parse_banner(raw_data: bytes) -> str:
 def get_banner(ip: str, port: int) -> str:
     """Grab the banner of the service listening on a TCP port.
 
-    The function first waits for the service to talk (SSH, FTP, SMTP
-    send a banner on connect). If nothing comes, it sends a generic
-    HTTP HEAD probe and reads the answer.
+    The function sends a generic HTTP HEAD probe, then reads the
+    answer. Services that talk first (SSH, FTP, SMTP) have already
+    sent their banner, so recv() returns it; HTTP servers answer
+    the probe.
 
     Input: ip (str) is the target IP address or hostname,
            port (int) is the open TCP port to probe.
@@ -89,10 +90,8 @@ def get_banner(ip: str, port: int) -> str:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_socket:
             tcp_socket.settimeout(BANNER_TIMEOUT_SECONDS)
             tcp_socket.connect((ip, port))
+            tcp_socket.sendall(HTTP_PROBE)
             raw_data = receive_data(tcp_socket)
-            if not raw_data:
-                tcp_socket.sendall(HTTP_PROBE)
-                raw_data = receive_data(tcp_socket)
             return parse_banner(raw_data)
     except (socket.timeout, ConnectionRefusedError):
         return UNKNOWN_SERVICE
