@@ -70,20 +70,17 @@ def wait_before_packet(delay: Optional[float] = None) -> None:
         time.sleep(delay)
 
 
-def check_port(ip: str, port: int, delay: Optional[float] = None) -> bool:
+def check_port(ip: str, port: int) -> bool:
     """Check whether a TCP port is open on a target host.
 
     A port is considered open when the TCP three-way handshake
     completes, i.e. when ``connect()`` succeeds.
 
     Input: ip (str) is the target IP address or hostname,
-           port (int) is the TCP port number to test (1-65535),
-           delay (float) is the stealth pause before the attempt;
-           when None, scan_delay_seconds is used (0 by default).
+           port (int) is the TCP port number to test (1-65535).
     Output: True if the connection succeeds, False if it is refused,
             times out, or fails for any other network reason.
     """
-    wait_before_packet(delay)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_socket:
             tcp_socket.settimeout(CONNECT_TIMEOUT_SECONDS)
@@ -255,7 +252,8 @@ def scan_single_port(ip: str, port: int,
     Output: {"port": int, "service": str} if the port is open,
             None if it is closed or filtered.
     """
-    if not check_port(ip, port, delay):
+    wait_before_packet(delay)
+    if not check_port(ip, port):
         return None
     return {"port": port, "service": get_service_info(ip, port)}
 
