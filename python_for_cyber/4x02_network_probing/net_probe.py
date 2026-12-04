@@ -166,6 +166,21 @@ def extract_server_header(raw_response: bytes) -> str:
     return ""
 
 
+def parse_http_banner(raw_response: bytes) -> str:
+    """Get the service version from the answer to an HTTP GET request.
+
+    Input: raw_response (bytes), what the port 80 service sent back.
+    Output: for an HTTP response, the Server header value (str), e.g.
+            "nginx/1.18.0", or "Unknown" if there is no Server header;
+            for a non-HTTP answer (another service on port 80), the
+            banner as parse_banner() reads it.
+    """
+    text = raw_response.decode("utf-8", errors="ignore").lstrip()
+    if not text.startswith("HTTP/"):
+        return parse_banner(raw_response)
+    return extract_server_header(raw_response) or UNKNOWN_SERVICE
+
+
 def build_http_request(ip: str) -> bytes:
     """Build the HTTP/1.1 GET request sent to a web server.
 
@@ -213,7 +228,8 @@ def get_banner(ip: str, port: int) -> str:
     Input: ip (str) is the target IP address or hostname,
            port (int) is the open TCP port to probe.
     Output: the service banner (str) stripped of newlines (on port 80,
-            the Server header value, e.g. "nginx/1.18.0"),
+            the Server header value, e.g. "nginx/1.18.0", or "Unknown"
+            if the HTTP response has no Server header),
             or "Unknown" if no banner could be read.
     """
     try:
@@ -224,6 +240,7 @@ def get_banner(ip: str, port: int) -> str:
             if port == HTTP_PORT:
                 tcp_socket.sendall(build_http_request(ip))
                 raw_data = receive_http_headers(tcp_socket)
+                return parse_http_banner(raw_data)
             else:
                 tcp_socket.sendall(HTTP_PROBE)
                 raw_data = receive_data(tcp_socket)
@@ -250,13 +267,9 @@ def guess_service(port: int) -> str:
 def format_http_service(server_header: str) -> str:
     """Format the service name of a web server for the report.
 
-    Input: server_header (str), the Server header value, or the status
-           line (e.g. "HTTP/1.1 200 OK") when there is no Server header.
-    Output: "HTTP (<server_header>)", e.g. "HTTP (nginx/1.18.0)",
-            or just "HTTP" when the server version is not known.
+    Input: server_header (str), the Server header value.
+    Output: "HTTP (<server_header>)", e.g. "HTTP (nginx/1.18.0)".
     """
-    if server_header.startswith("HTTP/"):
-        return "HTTP"
     return f"HTTP ({server_header})"
 
 
