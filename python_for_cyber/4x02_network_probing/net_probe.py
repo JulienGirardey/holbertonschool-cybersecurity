@@ -349,6 +349,34 @@ def scan_udp(ip: str, port: int) -> bool:
         return False
 
 
+def resolve_hostname(ip: str) -> str:
+    """Find the hostname of an IP address with a reverse DNS lookup.
+
+    The PTR record is read with socket.gethostbyaddr().
+
+    Input: ip (str), the target IP address, e.g. "8.8.8.8".
+    Output: the hostname (str), e.g. "dns.google", or "Unknown" if
+            the IP has no PTR record or the lookup fails.
+    """
+    try:
+        hostname, _aliases, _addresses = socket.gethostbyaddr(ip)
+    except (socket.herror, socket.gaierror, socket.timeout):
+        return UNKNOWN_SERVICE
+    except (OSError, UnicodeError, TypeError, ValueError):
+        return UNKNOWN_SERVICE
+    return hostname or UNKNOWN_SERVICE
+
+
+def format_target_header(ip: str) -> str:
+    """Build the report header line for a target.
+
+    Input: ip (str), the target IP address.
+    Output: "Target: <ip> (<hostname>)", e.g.
+            "Target: 8.8.8.8 (dns.google)".
+    """
+    return f"Target: {ip} ({resolve_hostname(ip)})"
+
+
 def get_subnet_prefix(subnet: str) -> str:
     """Normalize a /24 subnet into its first three octets.
 
@@ -491,6 +519,7 @@ def main() -> int:
             raise ValueError(f"invalid delay '{arguments.delay}'")
         scan_delay_seconds = arguments.delay
         start_port, end_port = parse_port_range(arguments.ports)
+        print(format_target_header(arguments.target))
         wait_before_packet()
         scan_options = {"delay": arguments.delay}
         if arguments.random:
