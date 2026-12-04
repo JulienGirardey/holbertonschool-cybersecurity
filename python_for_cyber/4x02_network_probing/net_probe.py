@@ -437,7 +437,8 @@ def main() -> int:
         scan_delay_seconds = arguments.delay
         start_port, end_port = parse_port_range(arguments.ports)
         wait_before_packet()
-        scan_results = scan_ports(arguments.target, start_port, end_port)
+        scan_results = scan_ports(arguments.target, start_port, end_port,
+                                  delay=arguments.delay)
         if arguments.output:
             report = build_report(scan_results)
             if not save_json_report(report, arguments.output):
