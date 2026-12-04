@@ -5,6 +5,7 @@ This module is the entry point of the NetProbe tool. It scans a target
 IP address for open ports using only the standard ``socket`` library.
 """
 import argparse
+import ipaddress
 import json
 import math
 import random
@@ -56,6 +57,8 @@ UDP_TIMEOUT_SECONDS = 2.0
 UDP_EMPTY_PROBE = b""
 NO_DELAY = 0.0
 scan_delay_seconds = NO_DELAY
+EPHEMERAL_PORT = 0
+source_ip_address = None
 
 
 def wait_before_packet(delay: Optional[float] = None) -> None:
@@ -72,6 +75,20 @@ def wait_before_packet(delay: Optional[float] = None) -> None:
         time.sleep(delay)
 
 
+def bind_to_source_ip(network_socket: socket.socket) -> None:
+    """Force the source IP of a socket to the chosen local interface.
+
+    The socket is bound to (source_ip_address, 0): port 0 lets the OS
+    pick a free source port. Nothing is done when no interface was
+    chosen with -i/--interface.
+
+    Input: network_socket, a new socket that is not connected yet.
+    Output: none. Raises OSError if the IP is not a local address.
+    """
+    if source_ip_address:
+        network_socket.bind((source_ip_address, EPHEMERAL_PORT))
+
+
 def check_port(ip: str, port: int) -> bool:
     """Check whether a TCP port is open on a target host.
 
@@ -86,6 +103,7 @@ def check_port(ip: str, port: int) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_socket:
             tcp_socket.settimeout(CONNECT_TIMEOUT_SECONDS)
+            bind_to_source_ip(tcp_socket)
             tcp_socket.connect((ip, port))
             return True
     except (socket.timeout, ConnectionRefusedError):
@@ -143,6 +161,7 @@ def get_banner(ip: str, port: int) -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_socket:
             tcp_socket.settimeout(BANNER_TIMEOUT_SECONDS)
+            bind_to_source_ip(tcp_socket)
             tcp_socket.connect((ip, port))
             tcp_socket.sendall(HTTP_PROBE)
             raw_data = receive_data(tcp_socket)
@@ -338,6 +357,7 @@ def scan_udp(ip: str, port: int) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
             udp_socket.settimeout(UDP_TIMEOUT_SECONDS)
+            bind_to_source_ip(udp_socket)
             udp_socket.sendto(UDP_EMPTY_PROBE, (ip, port))
             udp_socket.recvfrom(BANNER_BUFFER_SIZE)
             return True
@@ -478,12 +498,39 @@ def save_json_report(report: list, output_path: str) -> bool:
     return True
 
 
+def validate_source_ip(local_ip: str) -> str:
+    """Check that the -i/--interface value is a valid IPv4 address.
+
+    Input: local_ip (str), the IP address of a local interface.
+    Output: the same IP (str), without surrounding spaces.
+    Raises: ValueError if it is not a valid IPv4 address.
+    """
+    try:
+        return str(ipaddress.IPv4Address(local_ip.strip()))
+    except (ValueError, AttributeError):
+        raise ValueError(f"invalid interface IP '{local_ip}'") from None
+
+
+def is_local_ip(local_ip: str) -> bool:
+    """Tell whether an IP address is assigned to a local interface.
+
+    Input: local_ip (str), a valid IPv4 address.
+    Output: True if a socket can be bound to it, False otherwise.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as test_socket:
+            test_socket.bind((local_ip, EPHEMERAL_PORT))
+    except OSError:
+        return False
+    return True
+
+
 def parse_arguments() -> argparse.Namespace:
     """Define and parse the NetProbe command-line arguments.
 
     Input: none (reads sys.argv).
     Output: an argparse.Namespace with target, ports, output,
-            delay and random.
+            delay, random and interface.
     """
     parser = argparse.ArgumentParser(
         description="NetProbe: TCP port scanner with banner grabbing.")
@@ -498,6 +545,9 @@ def parse_arguments() -> argparse.Namespace:
                              "(stealth mode, default: 0)")
     parser.add_argument("-r", "--random", action="store_true",
                         help="scan the ports in random order")
+    parser.add_argument("-i", "--interface",
+                        help="IP address of the local interface to scan "
+                             "from (source IP)")
     return parser.parse_args()
 
 
@@ -505,11 +555,11 @@ def main() -> int:
     """Run NetProbe from the command line.
 
     Input: command-line arguments -t/--target, -p/--ports,
-           -o/--output, -d/--delay and -r/--random
+           -o/--output, -d/--delay, -r/--random and -i/--interface
            (see parse_arguments()).
     Output: returns 0 on success, 1 on error (used as the exit code).
     """
-    global scan_delay_seconds
+    global scan_delay_seconds, source_ip_address
     arguments = parse_arguments()
     try:
         print(f"NetProbe v{VERSION} initialized...")
@@ -520,6 +570,13 @@ def main() -> int:
         scan_delay_seconds = arguments.delay
         start_port, end_port = parse_port_range(arguments.ports)
         print(format_target_header(arguments.target))
+        if arguments.interface:
+            source_ip_address = validate_source_ip(arguments.interface)
+            print(f"[INFO] Scanning from source IP: {source_ip_address}")
+            if not is_local_ip(source_ip_address):
+                print(f"[WARNING] {source_ip_address} is not a local "
+                      "address: every port will look closed.",
+                      file=sys.stderr)
         wait_before_packet()
         scan_options = {"delay": arguments.delay}
         if arguments.random:

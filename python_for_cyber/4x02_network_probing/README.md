@@ -31,6 +31,7 @@ NetProbe v1.0 initialized...
 | `-o`, `--output` | Save the results to a JSON file | none |
 | `-d`, `--delay` | Seconds to sleep before each scan attempt (stealth) | `0` |
 | `-r`, `--random` | Scan the ports in random order (stealth) | off |
+| `-i`, `--interface` | Local IP to scan from (source IP) | OS choice |
 
 ## 📄 JSON report
 ```json
