@@ -16,6 +16,8 @@ BANNER_TIMEOUT_SECONDS = 2.0
 BANNER_BUFFER_SIZE = 1024
 HTTP_PROBE = b"HEAD / HTTP/1.0\r\n\r\n"
 UNKNOWN_SERVICE = "Unknown"
+MIN_PORT = 1
+MAX_PORT = 65535
 
 
 def check_port(ip: str, port: int) -> bool:
@@ -97,6 +99,43 @@ def get_banner(ip: str, port: int) -> str:
         return UNKNOWN_SERVICE
     except (OSError, OverflowError, TypeError):
         return UNKNOWN_SERVICE
+
+
+def is_valid_port_range(start_port: int, end_port: int) -> bool:
+    """Check that a port range is made of valid, ordered port numbers.
+
+    Input: start_port (int) and end_port (int), the range bounds.
+    Output: True if MIN_PORT <= start_port <= end_port <= MAX_PORT.
+    """
+    if not isinstance(start_port, int) or not isinstance(end_port, int):
+        return False
+    return MIN_PORT <= start_port <= end_port <= MAX_PORT
+
+
+def scan_ports(ip: str, start_port: int, end_port: int) -> list:
+    """Scan a range of TCP ports sequentially and grab their banners.
+
+    Each open port is printed as soon as it is found.
+
+    Input: ip (str) is the target IP address or hostname,
+           start_port (int) and end_port (int) are the inclusive
+           bounds of the range to scan.
+    Output: list of dicts {"port": int, "service": str}, one per
+            open port, in ascending port order. An empty list is
+            returned if the port range is invalid.
+    """
+    if not is_valid_port_range(start_port, end_port):
+        print(f"[ERROR] Invalid port range: {start_port}-{end_port}",
+              file=sys.stderr)
+        return []
+    print(f"Scanning {ip} from {start_port} to {end_port}...")
+    open_ports = []
+    for port in range(start_port, end_port + 1):
+        if check_port(ip, port):
+            service = get_banner(ip, port)
+            print(f"[+] Port {port} Open: {service}")
+            open_ports.append({"port": port, "service": service})
+    return open_ports
 
 
 def get_subnet_prefix(subnet: str) -> str:
