@@ -20,6 +20,26 @@ chmod +x net_probe.py
 ```bash
 ./net_probe.py
 NetProbe v1.0 initialized...
+
+./net_probe.py -t 127.0.0.1 -p 1-1000 -o scan_results.json
+```
+
+| Option | Meaning | Default |
+|--------|---------|---------|
+| `-t`, `--target` | Target IP address | none (only prints the version) |
+| `-p`, `--ports` | Port range, e.g. `1-1000` or `80` | `1-1024` |
+| `-o`, `--output` | Save the results to a JSON file | none |
+
+## 📄 JSON report
+```json
+[
+  {
+    "port": 21,
+    "state": "open",
+    "service": "vsftpd 2.3.4",
+    "vulnerability": "YES"
+  }
+]
 ```
 
 ## ⚠️ Legal

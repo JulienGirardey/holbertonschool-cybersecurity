@@ -4,10 +4,12 @@
 This module is the entry point of the NetProbe tool. It scans a target
 IP address for open ports using only the standard ``socket`` library.
 """
+import argparse
+import json
 import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Optional
+from typing import Optional, Tuple
 
 VERSION = "1.0"
 CONNECT_TIMEOUT_SECONDS = 1.0
@@ -46,6 +48,7 @@ VULNERABLE_SIGNATURES = [
     "UnrealIRCd 3.2.8.1",
 ]
 VULNERABLE_TAG = "[VULNERABLE]"
+DEFAULT_PORT_RANGE = "1-1024"
 
 
 def check_port(ip: str, port: int) -> bool:
@@ -307,16 +310,109 @@ def ping_sweep(subnet: str) -> list:
     return live_hosts
 
 
-def main() -> int:
-    """Start NetProbe and print the initialization message.
+def parse_port_range(port_range: str) -> Tuple[int, int]:
+    """Convert a port range string into two integer bounds.
 
-    Input: none (command-line arguments will be added later).
-    Output: returns 0 on success, 1 on error (used as the exit code).
+    Input: port_range (str), such as "1-1000" or a single port "80".
+    Output: a tuple (start_port, end_port) of ints.
+    Raises: ValueError if the text is not a valid, ordered range.
+    """
+    parts = port_range.strip().split("-")
+    if len(parts) == 1:
+        parts = [parts[0], parts[0]]
+    if len(parts) != 2:
+        raise ValueError(f"invalid port range '{port_range}'")
+    try:
+        start_port, end_port = int(parts[0]), int(parts[1])
+    except ValueError:
+        raise ValueError(f"invalid port range '{port_range}'") from None
+    if not is_valid_port_range(start_port, end_port):
+        raise ValueError(f"invalid port range '{port_range}'")
+    return start_port, end_port
+
+
+def build_report(scan_results: list) -> list:
+    """Turn scan results into report entries for the JSON export.
+
+    Input: scan_results (list) of dicts {"port": int, "service": str}.
+    Output: list of dicts {"port", "state", "service", "vulnerability"}
+            where state is "open" and vulnerability is "YES" or "NO".
+    """
+    report = []
+    for result in scan_results:
+        is_vulnerable = bool(check_vulnerability(result["service"]))
+        report.append({
+            "port": result["port"],
+            "state": "open",
+            "service": result["service"],
+            "vulnerability": "YES" if is_vulnerable else "NO",
+        })
+    return report
+
+
+def save_json_report(report: list, output_path: str) -> bool:
+    """Write the report to a file in JSON format.
+
+    Input: report (list) of dicts to save; output_path (str), the
+           destination file.
+    Output: True if the file was written, False otherwise (an error
+            message is printed instead of raising).
     """
     try:
+        with open(output_path, "w", encoding="utf-8") as report_file:
+            json.dump(report, report_file, indent=2)
+            report_file.write("\n")
+    except (OSError, TypeError, ValueError) as error:
+        print(f"[ERROR] Could not write report to {output_path}: {error}",
+              file=sys.stderr)
+        return False
+    return True
+
+
+def parse_arguments() -> argparse.Namespace:
+    """Define and parse the NetProbe command-line arguments.
+
+    Input: none (reads sys.argv).
+    Output: an argparse.Namespace with target, ports and output.
+    """
+    parser = argparse.ArgumentParser(
+        description="NetProbe: TCP port scanner with banner grabbing.")
+    parser.add_argument("-t", "--target",
+                        help="target IP address to scan")
+    parser.add_argument("-p", "--ports", default=DEFAULT_PORT_RANGE,
+                        help="port range, e.g. 1-1000 (default: 1-1024)")
+    parser.add_argument("-o", "--output",
+                        help="save the results to this JSON file")
+    return parser.parse_args()
+
+
+def main() -> int:
+    """Run NetProbe from the command line.
+
+    Input: command-line arguments -t/--target, -p/--ports and
+           -o/--output (see parse_arguments()).
+    Output: returns 0 on success, 1 on error (used as the exit code).
+    """
+    arguments = parse_arguments()
+    try:
         print(f"NetProbe v{VERSION} initialized...")
-    except (OSError, KeyboardInterrupt):
-        print("[ERROR] NetProbe could not start.", file=sys.stderr)
+        if not arguments.target:
+            return 0
+        start_port, end_port = parse_port_range(arguments.ports)
+        scan_results = scan_ports(arguments.target, start_port, end_port)
+        if arguments.output:
+            report = build_report(scan_results)
+            if not save_json_report(report, arguments.output):
+                return 1
+            print(f"[*] Report saved to {arguments.output}")
+    except ValueError as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\n[ERROR] Scan interrupted by user.", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
         return 1
     return 0
 
