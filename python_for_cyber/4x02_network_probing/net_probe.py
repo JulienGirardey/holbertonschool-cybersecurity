@@ -38,6 +38,14 @@ COMMON_PORTS = {
     6379: "Redis",
     8080: "HTTP-Alt",
 }
+VULNERABLE_SIGNATURES = [
+    "vsftpd 2.3.4",
+    "Apache 2.2.8",
+    "OpenSSH 7.2p1",
+    "ProFTPD 1.3.3c",
+    "UnrealIRCd 3.2.8.1",
+]
+VULNERABLE_TAG = "[VULNERABLE]"
 
 
 def check_port(ip: str, port: int) -> bool:
@@ -152,6 +160,50 @@ def get_service_info(ip: str, port: int) -> str:
     return f"{guessed_name} (Guessed)"
 
 
+def normalize_banner_text(text: str) -> str:
+    """Normalize a banner or signature so they can be compared.
+
+    Lowercases the text and turns "/" and "_" into spaces, so that
+    "Apache/2.2.8" and "OpenSSH_7.2p1" match "Apache 2.2.8" and
+    "OpenSSH 7.2p1".
+
+    Input: text (str), a banner or a signature.
+    Output: the normalized text (str).
+    """
+    return text.lower().replace("/", " ").replace("_", " ")
+
+
+def check_vulnerability(banner: str) -> str:
+    """Flag a banner that matches a known vulnerable version.
+
+    Input: banner (str), the service banner grabbed from a port.
+    Output: "[VULNERABLE]" if the banner contains one of the
+            VULNERABLE_SIGNATURES (case-insensitive), "" otherwise.
+    """
+    if not isinstance(banner, str):
+        return ""
+    normalized_banner = normalize_banner_text(banner)
+    for signature in VULNERABLE_SIGNATURES:
+        if normalize_banner_text(signature) in normalized_banner:
+            return VULNERABLE_TAG
+    return ""
+
+
+def format_port_result(port: int, service: str) -> str:
+    """Build the console line for an open port.
+
+    Input: port (int), the open port; service (str), its banner
+           or guessed service name.
+    Output: "[+] Port <port> Open: <service>", followed by
+            " [VULNERABLE]" when the service is a known bad version.
+    """
+    line = f"[+] Port {port} Open: {service}"
+    vulnerability_status = check_vulnerability(service)
+    if vulnerability_status:
+        line = f"{line} {vulnerability_status}"
+    return line
+
+
 def is_valid_port_range(start_port: int, end_port: int) -> bool:
     """Check that a port range is made of valid, ordered port numbers.
 
@@ -208,7 +260,7 @@ def scan_ports(ip: str, start_port: int, end_port: int) -> list:
             except Exception:
                 continue
             if result is not None:
-                print(f"[+] Port {result['port']} Open: {result['service']}")
+                print(format_port_result(result["port"], result["service"]))
                 open_ports.append(result)
     return sorted(open_ports, key=lambda entry: entry["port"])
 
