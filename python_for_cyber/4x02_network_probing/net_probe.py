@@ -200,39 +200,20 @@ def receive_http_headers(tcp_socket: socket.socket) -> bytes:
     return response
 
 
-def get_http_server(ip: str, port: int = HTTP_PORT) -> str:
-    """Send an HTTP GET request and return the "Server" header.
-
-    Input: ip (str) is the target IP address or hostname,
-           port (int) is the web port to inspect (80 by default).
-    Output: the Server header value (str), e.g. "nginx/1.18.0",
-            or "Unknown" if the request fails or there is no header.
-    """
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp_socket:
-            tcp_socket.settimeout(BANNER_TIMEOUT_SECONDS)
-            bind_to_source_ip(tcp_socket)
-            tcp_socket.connect((ip, port))
-            tcp_socket.sendall(build_http_request(ip))
-            response = receive_http_headers(tcp_socket)
-    except (socket.timeout, ConnectionRefusedError):
-        return UNKNOWN_SERVICE
-    except (OSError, OverflowError, TypeError, AttributeError):
-        return UNKNOWN_SERVICE
-    return extract_server_header(response) or UNKNOWN_SERVICE
-
-
 def get_banner(ip: str, port: int) -> str:
     """Grab the banner of the service listening on a TCP port.
 
-    The function sends a generic HTTP HEAD probe, then reads the
-    answer. Services that talk first (SSH, FTP, SMTP) have already
-    sent their banner, so recv() returns it; HTTP servers answer
-    the probe.
+    The function sends a probe, then reads the answer:
+    - on port 80, a full "GET / HTTP/1.1" request with a Host header,
+      to read the web server's "Server" header (deep inspection);
+    - on other ports, a generic HTTP HEAD probe. Services that talk
+      first (SSH, FTP, SMTP) have already sent their banner, so
+      recv() returns it.
 
     Input: ip (str) is the target IP address or hostname,
            port (int) is the open TCP port to probe.
-    Output: the service banner (str) stripped of newlines,
+    Output: the service banner (str) stripped of newlines (on port 80,
+            the Server header value, e.g. "nginx/1.18.0"),
             or "Unknown" if no banner could be read.
     """
     try:
@@ -240,8 +221,12 @@ def get_banner(ip: str, port: int) -> str:
             tcp_socket.settimeout(BANNER_TIMEOUT_SECONDS)
             bind_to_source_ip(tcp_socket)
             tcp_socket.connect((ip, port))
-            tcp_socket.sendall(HTTP_PROBE)
-            raw_data = receive_data(tcp_socket)
+            if port == HTTP_PORT:
+                tcp_socket.sendall(build_http_request(ip))
+                raw_data = receive_http_headers(tcp_socket)
+            else:
+                tcp_socket.sendall(HTTP_PROBE)
+                raw_data = receive_data(tcp_socket)
             return parse_banner(raw_data)
     except (socket.timeout, ConnectionRefusedError):
         return UNKNOWN_SERVICE
@@ -262,6 +247,19 @@ def guess_service(port: int) -> str:
     return COMMON_PORTS.get(port, UNKNOWN_SERVICE)
 
 
+def format_http_service(server_header: str) -> str:
+    """Format the service name of a web server for the report.
+
+    Input: server_header (str), the Server header value, or the status
+           line (e.g. "HTTP/1.1 200 OK") when there is no Server header.
+    Output: "HTTP (<server_header>)", e.g. "HTTP (nginx/1.18.0)",
+            or just "HTTP" when the server version is not known.
+    """
+    if server_header.startswith("HTTP/"):
+        return "HTTP"
+    return f"HTTP ({server_header})"
+
+
 def get_service_info(ip: str, port: int) -> str:
     """Identify the service on an open port, by banner or by guess.
 
@@ -273,12 +271,10 @@ def get_service_info(ip: str, port: int) -> str:
             followed by " (Guessed)", e.g. "HTTP (Guessed)";
             "Unknown" if nothing works.
     """
-    if port == HTTP_PORT:
-        server_version = get_http_server(ip, port)
-        if server_version != UNKNOWN_SERVICE:
-            return f"HTTP ({server_version})"
     banner = get_banner(ip, port)
     if banner and banner != UNKNOWN_SERVICE:
+        if port == HTTP_PORT:
+            return format_http_service(banner)
         return banner
     guessed_name = guess_service(port)
     if guessed_name == UNKNOWN_SERVICE:
