@@ -327,9 +327,8 @@ def scan_udp(ip: str, port: int) -> bool:
     - A reply means the port is open.
     - No reply before the timeout means "open or filtered" (the
       service may ignore empty packets, or a firewall drops them).
-    - An ICMP "Port Unreachable" means the port is closed. Because
-      the socket is connected, the kernel reports that ICMP message
-      as a ConnectionRefusedError on recv().
+    - An ICMP "Port Unreachable" means the port is closed; Python
+      reports it as a ConnectionRefusedError when the OS passes it on.
 
     Input: ip (str) is the target IP address or hostname,
            port (int) is the UDP port to test (1-65535).
@@ -339,9 +338,8 @@ def scan_udp(ip: str, port: int) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
             udp_socket.settimeout(UDP_TIMEOUT_SECONDS)
-            udp_socket.connect((ip, port))
-            udp_socket.send(UDP_EMPTY_PROBE)
-            udp_socket.recv(BANNER_BUFFER_SIZE)
+            udp_socket.sendto(UDP_EMPTY_PROBE, (ip, port))
+            udp_socket.recvfrom(BANNER_BUFFER_SIZE)
             return True
     except socket.timeout:
         return True
