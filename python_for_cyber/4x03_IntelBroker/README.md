@@ -1,0 +1,42 @@
+# 🕵️ IntelBroker — Automated Threat Intelligence
+
+Automated reconnaissance tool for Nexus Financial's SOC.
+It enriches an IP address with several sources and builds one JSON dossier.
+
+## 🎯 Mission
+- Orchestrate a local port scan (Nmap wrapper).
+- Query Threat Intelligence APIs (simulated VirusTotal, Shodan, AbuseIPDB).
+- Aggregate all sources into a single "truth".
+- Run asynchronously (`asyncio`) to handle network latency.
+
+## ⚙️ Setup
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+chmod +x *.py
+```
+
+## 🧪 Mock API server
+No real API keys are used. Start the mock server in another terminal:
+```bash
+./mock_api.py
+curl http://localhost:5000/virustotal/8.8.8.8
+```
+
+| Route | Answer |
+|-------|--------|
+| `/virustotal/<ip>` | `ip`, `reputation_score` (0-10), `malicious` |
+| `/shodan/<ip>` | `ip`, `ports`, `os`, `isp` |
+| `/abuseipdb/<ip>` | `ip`, `abuse_confidence_score` (0-100), `reports` |
+
+## ⚠️ Legal
+Only scan targets you are authorized to scan.
+
+## 📁 Files
+| File | Role |
+|------|------|
+| `mock_api.py` | Fake Threat Intelligence API on `localhost:5000` |
+| `requirements.txt` | Dependencies |
+| `.gitignore` | Ignores `venv/` and caches |
+| `README.md` | This documentation |
