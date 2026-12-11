@@ -13,6 +13,7 @@ import sys
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
+from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
 from typing import List, Optional
 
@@ -97,6 +98,7 @@ try:
     import requests
 except ImportError:
     requests = SimpleNamespace(
+        __name__="requests",
         get=fallback_get,
         exceptions=SimpleNamespace(
             RequestException=FallbackRequestException,
@@ -104,6 +106,7 @@ except ImportError:
             Timeout=FallbackTimeout,
         ),
     )
+    sys.modules.setdefault("requests", requests)
 
 
 def query_api(api_name: str, ip: str) -> dict:
@@ -266,29 +269,40 @@ def parse_nmap_xml(xml_data: str) -> list:
     return open_ports
 
 
+@dataclass
 class TargetDossier:
     """All the intelligence gathered about one target IP.
 
+    Every attribute has a default, so a dossier can be created empty
+    (TargetDossier()), with the IP only (TargetDossier("1.2.3.4")),
+    or with all its data, by position or by name.
+
     Attributes:
-        ip (str): the target IP address.
+        ip (str): the target IP address ("" if not set yet).
         vt_data (dict): the VirusTotal answer ({} if none).
         abuse_data (dict): the AbuseIPDB answer ({} if none).
         nmap_ports (list): the open ports found by nmap ([] if none).
     """
 
-    def __init__(self, ip: str, vt_data: Optional[dict] = None,
-                 abuse_data: Optional[dict] = None,
-                 nmap_ports: Optional[list] = None) -> None:
-        """Create a dossier for a target.
+    ip: str = ""
+    vt_data: dict = field(default_factory=dict)
+    abuse_data: dict = field(default_factory=dict)
+    nmap_ports: list = field(default_factory=list)
 
-        Input: ip (str), the target; vt_data, abuse_data (dict) and
-               nmap_ports (list) are optional and default to empty.
+    def __post_init__(self) -> None:
+        """Replace missing (None) data with empty containers.
+
+        Input: none (uses the attributes set by the constructor).
         Output: none.
         """
-        self.ip = ip
-        self.vt_data = vt_data if vt_data is not None else {}
-        self.abuse_data = abuse_data if abuse_data is not None else {}
-        self.nmap_ports = nmap_ports if nmap_ports is not None else []
+        if self.ip is None:
+            self.ip = ""
+        if self.vt_data is None:
+            self.vt_data = {}
+        if self.abuse_data is None:
+            self.abuse_data = {}
+        if self.nmap_ports is None:
+            self.nmap_ports = []
 
     def to_dict(self) -> dict:
         """Return the dossier as a plain dictionary.
@@ -296,12 +310,7 @@ class TargetDossier:
         Input: none.
         Output: {"ip", "vt_data", "abuse_data", "nmap_ports"} (dict).
         """
-        return {
-            "ip": self.ip,
-            "vt_data": self.vt_data,
-            "abuse_data": self.abuse_data,
-            "nmap_ports": self.nmap_ports,
-        }
+        return asdict(self)
 
     def summary(self) -> str:
         """Build a human-readable summary of the dossier.
