@@ -7,6 +7,7 @@ their answers as Python dictionaries.
 """
 import subprocess
 import sys
+import xml.etree.ElementTree as ElementTree
 from typing import List
 
 import requests
@@ -18,6 +19,7 @@ NMAP_BINARY = "nmap"
 NMAP_PORTS = "22,80"
 NMAP_TIMEOUT_SECONDS = 300
 COMMAND_NOT_FOUND = 127
+OPEN_STATE = "open"
 
 
 def query_api(api_name: str, ip: str) -> dict:
@@ -145,6 +147,39 @@ def run_nmap(ip: str) -> str:
     if isinstance(xml_output, bytes):
         xml_output = xml_output.decode("utf-8", errors="replace")
     return xml_output
+
+
+def parse_nmap_xml(xml_data: str) -> list:
+    """Extract the open ports from an nmap XML report.
+
+    Walks every host/ports/port element, reads its "portid" attribute
+    and the "state" attribute of its <state> child, and keeps the
+    ports whose state is "open".
+
+    Input: xml_data (str), the XML printed by "nmap ... -oX -".
+    Output: list of open port numbers (int) in report order,
+            e.g. [22, 80]; an empty list if the XML is empty or
+            invalid (a user-friendly [ERROR] line is printed).
+    """
+    try:
+        root = ElementTree.fromstring(xml_data)
+    except (ElementTree.ParseError, TypeError, ValueError):
+        print("[ERROR] Invalid nmap XML output.", file=sys.stderr)
+        return []
+    port_elements = (root.findall("host/ports/port")
+                     or root.findall("ports/port"))
+    open_ports = []
+    for port_element in port_elements:
+        state_element = port_element.find("state")
+        if state_element is None:
+            continue
+        if state_element.get("state") != OPEN_STATE:
+            continue
+        try:
+            open_ports.append(int(port_element.get("portid", "")))
+        except ValueError:
+            continue
+    return open_ports
 
 
 def main() -> int:
