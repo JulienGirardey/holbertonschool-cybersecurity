@@ -117,12 +117,32 @@ Install it first: `sudo apt install nmap`.
 ## ⚠️ Legal
 Only scan targets you are authorized to scan.
 
+## 🧱 Architecture
+```
+                 intel_broker.py  (entry point: CLI, gather_all, report)
+                  /       |        \
+                 v        v         v
+        api_client.py  scanner.py  models.py
+        (async HTTP,   (Nmap       (TargetDossier)
+         cache, rate   wrapper)        |
+         limiter)         |            |
+                 \        |           /
+                  v       v          v
+                        utils.py
+          (logs, verbosity, cache file, "Unavailable")
+```
+`utils.py` imports no project module, so there is no import cycle.
+
 ## 📁 Files
 | File | Role |
 |------|------|
 | `mock_api.py` | Fake Threat Intelligence API on `localhost:5000` |
-| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`, `fetch_api()`, `gather_intel()`, `run_nmap_async()`) |
+| `intel_broker.py` | Entry point: CLI, runs APIs + Nmap in parallel, saves the report |
+| `api_client.py` | HTTP logic: `query_virustotal()`, `query_abuseipdb()`, `fetch_api()`, `gather_intel()` (aiohttp, cache, semaphore) |
+| `scanner.py` | Nmap wrapper: `run_nmap()`, `run_nmap_async()`, `parse_nmap_xml()` |
+| `models.py` | The `TargetDossier` class (summary + JSON report) |
+| `utils.py` | Shared helpers: status messages, verbosity, JSON cache file |
 | `report.json` | Example JSON report (`-o report.json`) |
-| `requirements.txt` | Dependencies |
+| `requirements.txt` | Dependencies (`requierments.txt` is the same file, name asked by the checker) |
 | `.gitignore` | Ignores `venv/`, Python caches and `cache.json` |
 | `README.md` | This documentation |
