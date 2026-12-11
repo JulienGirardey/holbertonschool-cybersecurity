@@ -33,6 +33,7 @@ OPEN_STATE = "open"
 UNKNOWN_STATUS = "unknown"
 JSON_INDENT = 2
 NO_DATA = "No data"
+UNAVAILABLE = "Unavailable"
 INTEL_SOURCES = ("virustotal", "shodan", "abuseipdb")
 CACHE_FILE = "cache.json"
 CACHE_TTL_SECONDS = 3600
@@ -321,43 +322,83 @@ def open_http_session():
     return aiohttp.ClientSession(timeout=timeout)
 
 
+def unavailable_result() -> dict:
+    """Build the answer used when an API failed.
+
+    Input: none.
+    Output: a new dict {"error": "Unavailable"}.
+    """
+    return {"error": UNAVAILABLE}
+
+
+def is_unavailable(api_data) -> bool:
+    """Tell whether an API answer is an error instead of real data.
+
+    Input: api_data, the answer of one API (normally a dict).
+    Output: True if it is not a dict or holds an "error" key
+            (e.g. {"error": "Unavailable"}), False otherwise.
+    """
+    return not isinstance(api_data, dict) or "error" in api_data
+
+
+async def read_json(response) -> object:
+    """Decode the JSON body of an aiohttp response.
+
+    aiohttp's response.json() refuses a body whose Content-Type is not
+    "application/json"; in that case the text is decoded by hand.
+
+    Input: response, an aiohttp response (or a compatible object).
+    Output: the decoded JSON value.
+    Raises: ValueError if the body is not valid JSON.
+    """
+    content_type_error = getattr(aiohttp, "ContentTypeError", None)
+    if content_type_error is None:
+        return await response.json()
+    try:
+        return await response.json()
+    except content_type_error:
+        return json.loads(await response.text())
+
+
 async def fetch_api(session, url: str) -> dict:
     """Fetch one API URL with aiohttp, without blocking the event loop.
 
     While this coroutine waits for the server (await), the event loop
     can run other coroutines, so several APIs can be queried at once.
+    Every failure is handled here, so one broken API never stops the
+    whole script: HTTP errors (404, 500...), unreachable server,
+    timeout, invalid or unexpected JSON.
 
     Input: session (aiohttp.ClientSession), the shared HTTP session;
            url (str), the API URL to GET.
-    Output: the JSON answer as a dict; an empty dict if the API is
-            unreachable, does not answer with status 200, or sends
-            invalid JSON (a user-friendly [ERROR] line is printed).
+    Output: the JSON answer as a dict; {"error": "Unavailable"} if the
+            API failed (a user-friendly [ERROR] line is printed).
     """
     api_name = get_api_name(url)
     try:
         async with session.get(url) as response:
             if response.status != HTTP_OK:
-                print(f"[ERROR] {api_name} answered with status "
-                      f"{response.status}.", file=sys.stderr)
-                return {}
-            payload = await response.json()
+                print(f"[ERROR] {api_name} answered with HTTP status "
+                      f"{response.status}: Unavailable.", file=sys.stderr)
+                return unavailable_result()
+            payload = await read_json(response)
     except ValueError:
-        print(f"[ERROR] {api_name} sent an invalid JSON answer.",
-              file=sys.stderr)
-        return {}
+        print(f"[ERROR] {api_name} sent an invalid JSON answer: "
+              "Unavailable.", file=sys.stderr)
+        return unavailable_result()
     except asyncio.TimeoutError:
-        print(f"[ERROR] {api_name} did not answer in time.",
+        print(f"[ERROR] {api_name} did not answer in time: Unavailable.",
               file=sys.stderr)
-        return {}
-    except get_network_errors():
-        print(f"[ERROR] Cannot reach the {api_name} API "
-              f"({API_BASE_URL}). Is mock_api.py running?",
+        return unavailable_result()
+    except get_network_errors() as error:
+        print(f"[ERROR] {api_name} API unreachable ({API_BASE_URL}): "
+              f"{error.__class__.__name__}. Is mock_api.py running?",
               file=sys.stderr)
-        return {}
+        return unavailable_result()
     if not isinstance(payload, dict):
-        print(f"[ERROR] {api_name} sent an unexpected JSON answer.",
-              file=sys.stderr)
-        return {}
+        print(f"[ERROR] {api_name} sent an unexpected JSON answer: "
+              "Unavailable.", file=sys.stderr)
+        return unavailable_result()
     return payload
 
 
@@ -534,6 +575,56 @@ def parse_nmap_status(xml_data: str) -> str:
     return status_element.get("state", UNKNOWN_STATUS)
 
 
+def format_virustotal(vt_data: dict) -> str:
+    """Describe a VirusTotal answer in one line.
+
+    Input: vt_data (dict), a valid VirusTotal answer.
+    Output: e.g. "Reputation score: 8/10 | Malicious: YES".
+    """
+    malicious = "YES" if vt_data.get("malicious") else "NO"
+    return (f"Reputation score: {vt_data.get('reputation_score', '?')}/10"
+            f" | Malicious: {malicious}")
+
+
+def format_abuseipdb(abuse_data: dict) -> str:
+    """Describe an AbuseIPDB answer in one line.
+
+    Input: abuse_data (dict), a valid AbuseIPDB answer.
+    Output: e.g. "Abuse confidence: 42% | Reports: 5".
+    """
+    confidence = abuse_data.get("abuse_confidence_score", "?")
+    return (f"Abuse confidence: {confidence}%"
+            f" | Reports: {abuse_data.get('reports', '?')}")
+
+
+def format_shodan(shodan_data: dict) -> str:
+    """Describe a Shodan answer in one line.
+
+    Input: shodan_data (dict), a valid Shodan answer.
+    Output: e.g. "OS: Linux | ISP: CloudNet | Known ports: 22, 80".
+    """
+    known_ports = ", ".join(
+        str(port) for port in shodan_data.get("ports", []))
+    return (f"OS: {shodan_data.get('os', '?')}"
+            f" | ISP: {shodan_data.get('isp', '?')}"
+            f" | Known ports: {known_ports or 'none'}")
+
+
+def describe_source(api_data, formatter) -> str:
+    """Describe one intelligence source for the dossier summary.
+
+    Input: api_data, the answer of the source; formatter, the function
+           that describes a valid answer (e.g. format_virustotal).
+    Output: "Unavailable" if the source failed, "No data" if it gave
+            nothing, else the formatter's text.
+    """
+    if not api_data:
+        return NO_DATA
+    if is_unavailable(api_data):
+        return UNAVAILABLE
+    return formatter(api_data)
+
+
 @dataclass
 class TargetDossier:
     """All the intelligence gathered about one target IP.
@@ -612,33 +703,17 @@ class TargetDossier:
         """Build a human-readable summary of the dossier.
 
         Input: none.
-        Output: a multi-line summary (str): one line per source,
-                with "No data" when a source gave nothing.
+        Output: a multi-line summary (str): one line per source; a
+                source that failed shows "Unavailable", a source that
+                gave nothing shows "No data".
         """
         lines = [f"=== Dossier: {self.ip} ==="]
-        if self.vt_data:
-            malicious = "YES" if self.vt_data.get("malicious") else "NO"
-            lines.append(f"[VirusTotal] Reputation score: "
-                         f"{self.vt_data.get('reputation_score', '?')}/10"
-                         f" | Malicious: {malicious}")
-        else:
-            lines.append(f"[VirusTotal] {NO_DATA}")
-        if self.abuse_data:
-            confidence = self.abuse_data.get("abuse_confidence_score", "?")
-            reports = self.abuse_data.get("reports", "?")
-            lines.append(f"[AbuseIPDB]  Abuse confidence: {confidence}%"
-                         f" | Reports: {reports}")
-        else:
-            lines.append(f"[AbuseIPDB]  {NO_DATA}")
-        if self.shodan_data:
-            known_ports = ", ".join(
-                str(port) for port in self.shodan_data.get("ports", []))
-            lines.append(f"[Shodan]     OS: "
-                         f"{self.shodan_data.get('os', '?')} | ISP: "
-                         f"{self.shodan_data.get('isp', '?')} | Known ports: "
-                         f"{known_ports or 'none'}")
-        else:
-            lines.append(f"[Shodan]     {NO_DATA}")
+        lines.append("[VirusTotal] " + describe_source(
+            self.vt_data, format_virustotal))
+        lines.append("[AbuseIPDB]  " + describe_source(
+            self.abuse_data, format_abuseipdb))
+        lines.append("[Shodan]     " + describe_source(
+            self.shodan_data, format_shodan))
         if self.nmap_ports:
             ports = ", ".join(str(port) for port in self.nmap_ports)
             lines.append(f"[Nmap]       Open ports: {ports}")
@@ -820,7 +895,7 @@ async def gather_intel(ip: str) -> list:
     Input: ip (str), the target IP address.
     Output: a list of 3 dicts, in this order:
             [virustotal_data, shodan_data, abuseipdb_data];
-            a source that failed gives {}.
+            a source that failed gives {"error": "Unavailable"}.
     """
     cache = load_cache()
     results = {}
@@ -840,9 +915,10 @@ async def gather_intel(ip: str) -> list:
             answers = await asyncio.gather(*api_tasks,
                                            return_exceptions=True)
         for api_name, answer in zip(apis_to_query, answers):
-            answer = answer if isinstance(answer, dict) else {}
+            if not isinstance(answer, dict):
+                answer = unavailable_result()
             results[api_name] = answer
-            if answer:
+            if answer and not is_unavailable(answer):
                 store_in_cache(cache, ip, api_name, answer)
         save_cache(cache)
     return [results[api_name] for api_name in INTEL_SOURCES]

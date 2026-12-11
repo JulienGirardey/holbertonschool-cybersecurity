@@ -75,6 +75,12 @@ Nmap also runs without blocking: `run_nmap_async(ip)` uses
 If `aiohttp` is missing, a small urllib-based session runs each request
 in a worker thread, so the queries still run in parallel.
 
+## 🛡️ Error handling
+If an API fails (HTTP 404/500, server down, timeout, invalid JSON),
+`fetch_api()` returns `{"error": "Unavailable"}` and the script goes on.
+The summary shows `Unavailable` for that source, and errors are never
+cached.
+
 ## 🚦 Rate limiter
 `gather_intel()` shares one `asyncio.Semaphore(5)` between its API tasks:
 at most 5 requests run at the same time, the others wait for a free slot.
