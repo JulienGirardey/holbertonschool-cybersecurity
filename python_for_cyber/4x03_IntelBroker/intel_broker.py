@@ -341,6 +341,14 @@ class TargetDossier:
             lines.append("[Nmap]       Open ports: none")
         return "\n".join(lines)
 
+    def print_summary(self) -> None:
+        """Print the summary of the dossier on stdout.
+
+        Input: none.
+        Output: none (prints the summary).
+        """
+        print(self.summary())
+
     def __str__(self) -> str:
         """Return the summary, so print(dossier) shows it.
 
@@ -412,7 +420,7 @@ def main(argv=None) -> Optional[TargetDossier]:
     except KeyboardInterrupt:
         print("\n[ERROR] Interrupted by user.", file=sys.stderr)
         return None
-    print(dossier.summary())
+    dossier.print_summary()
     return dossier
 
 
