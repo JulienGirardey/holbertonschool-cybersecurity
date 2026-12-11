@@ -40,6 +40,24 @@ curl http://localhost:5000/virustotal/8.8.8.8
 [Nmap]       Open ports: 22, 80
 ```
 
+## 📄 JSON report
+```bash
+./intel_broker.py 1.2.3.4 -o report.json
+```
+The full dossier (VirusTotal + Shodan + AbuseIPDB + Nmap) is saved for Splunk:
+```json
+{
+  "target": "1.2.3.4",
+  "timestamp": "2026-12-11T14:40:00+00:00",
+  "intelligence": {
+    "virustotal": {"ip": "1.2.3.4", "reputation_score": 8, "malicious": true},
+    "shodan": {"ip": "1.2.3.4", "ports": [22, 80], "os": "Linux", "isp": "CloudNet"},
+    "abuseipdb": {"ip": "1.2.3.4", "abuse_confidence_score": 42, "reports": 5},
+    "nmap": {"ports": [80], "status": "up"}
+  }
+}
+```
+
 ## ⚡ Async API calls
 - `fetch_api(session, url)`: one non-blocking GET with `aiohttp`.
 - `gather_intel(ip)`: launches VirusTotal, Shodan and AbuseIPDB together
@@ -70,6 +88,7 @@ Only scan targets you are authorized to scan.
 |------|------|
 | `mock_api.py` | Fake Threat Intelligence API on `localhost:5000` |
 | `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`, `fetch_api()`, `gather_intel()`, `run_nmap_async()`) |
+| `report.json` | Example JSON report (`-o report.json`) |
 | `requirements.txt` | Dependencies |
 | `.gitignore` | Ignores `venv/` and caches |
 | `README.md` | This documentation |

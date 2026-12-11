@@ -1,0 +1,32 @@
+{
+  "target": "1.2.3.4",
+  "timestamp": "2026-12-11T14:38:55+00:00",
+  "intelligence": {
+    "virustotal": {
+      "ip": "1.2.3.4",
+      "reputation_score": 9,
+      "malicious": true
+    },
+    "shodan": {
+      "ip": "1.2.3.4",
+      "ports": [
+        8080,
+        22,
+        443
+      ],
+      "os": "Linux",
+      "isp": "CloudNet"
+    },
+    "abuseipdb": {
+      "ip": "1.2.3.4",
+      "abuse_confidence_score": 84,
+      "reports": 9
+    },
+    "nmap": {
+      "ports": [
+        80
+      ],
+      "status": "up"
+    }
+  }
+}

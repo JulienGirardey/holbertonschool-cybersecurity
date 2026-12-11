@@ -16,8 +16,9 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 API_BASE_URL = "http://localhost:5000"
 REQUEST_TIMEOUT_SECONDS = 5
@@ -27,6 +28,8 @@ NMAP_PORTS = "22,80"
 NMAP_TIMEOUT_SECONDS = 300
 COMMAND_NOT_FOUND = 127
 OPEN_STATE = "open"
+UNKNOWN_STATUS = "unknown"
+JSON_INDENT = 2
 NO_DATA = "No data"
 INTEL_SOURCES = ("virustotal", "shodan", "abuseipdb")
 
@@ -509,6 +512,23 @@ def parse_nmap_xml(xml_data: str) -> list:
     return open_ports
 
 
+def parse_nmap_status(xml_data: str) -> str:
+    """Read the host status ("up" or "down") from an nmap XML report.
+
+    Input: xml_data (str), the XML printed by "nmap ... -oX -".
+    Output: the status (str) of the first host, e.g. "up"; "down" if
+            nmap reports no host; "unknown" if the XML is invalid.
+    """
+    try:
+        root = ElementTree.fromstring(xml_data)
+    except (ElementTree.ParseError, TypeError, ValueError):
+        return UNKNOWN_STATUS
+    status_element = root.find("host/status")
+    if status_element is None:
+        return "down"
+    return status_element.get("state", UNKNOWN_STATUS)
+
+
 @dataclass
 class TargetDossier:
     """All the intelligence gathered about one target IP.
@@ -523,6 +543,8 @@ class TargetDossier:
         abuse_data (dict): the AbuseIPDB answer ({} if none).
         nmap_ports (list): the open ports found by nmap ([] if none).
         shodan_data (dict): the Shodan answer ({} if none).
+        nmap_status (str): the host status seen by nmap ("up", "down"
+            or "unknown").
     """
 
     ip: str = ""
@@ -530,6 +552,7 @@ class TargetDossier:
     abuse_data: dict = field(default_factory=dict)
     nmap_ports: list = field(default_factory=list)
     shodan_data: dict = field(default_factory=dict)
+    nmap_status: str = UNKNOWN_STATUS
 
     def __post_init__(self) -> None:
         """Replace missing (None) data with empty containers.
@@ -547,15 +570,38 @@ class TargetDossier:
             self.nmap_ports = []
         if self.shodan_data is None:
             self.shodan_data = {}
+        if self.nmap_status is None:
+            self.nmap_status = UNKNOWN_STATUS
 
     def to_dict(self) -> dict:
         """Return the dossier as a plain dictionary.
 
         Input: none.
         Output: {"ip", "vt_data", "abuse_data", "nmap_ports",
-                "shodan_data"} (dict).
+                "shodan_data", "nmap_status"} (dict).
         """
         return asdict(self)
+
+    def to_report(self) -> dict:
+        """Build the JSON intelligence report of the dossier (for Splunk).
+
+        Input: none.
+        Output: {"target": ip, "timestamp": ISO 8601 UTC time,
+                 "intelligence": {"virustotal", "shodan", "abuseipdb",
+                 "nmap": {"ports", "status"}}} (dict).
+        """
+        return {
+            "target": self.ip,
+            "timestamp": datetime.now(timezone.utc).isoformat(
+                timespec="seconds"),
+            "intelligence": {
+                "virustotal": self.vt_data,
+                "shodan": self.shodan_data,
+                "abuseipdb": self.abuse_data,
+                "nmap": {"ports": self.nmap_ports,
+                         "status": self.nmap_status},
+            },
+        }
 
     def summary(self) -> str:
         """Build a human-readable summary of the dossier.
@@ -640,6 +686,21 @@ async def scan_open_ports_async(ip: str) -> list:
         return []
 
 
+async def scan_nmap_async(ip: str) -> Tuple[list, str]:
+    """Run nmap asynchronously and return the open ports and host status.
+
+    Input: ip (str), the target IP address or hostname.
+    Output: a tuple (open_ports, status), e.g. ([22, 80], "up");
+            ([], "unknown") if nmap fails (an [ERROR] line is printed).
+    """
+    try:
+        xml_output = await run_nmap_async(ip)
+    except (NmapError, ValueError) as error:
+        print(f"[ERROR] Nmap scan failed: {error}", file=sys.stderr)
+        return [], UNKNOWN_STATUS
+    return parse_nmap_xml(xml_output), parse_nmap_status(xml_output)
+
+
 async def gather_intel(ip: str) -> list:
     """Query VirusTotal, Shodan and AbuseIPDB at the same time.
 
@@ -667,11 +728,13 @@ async def gather_all(ip: str) -> TargetDossier:
     Output: a TargetDossier filled with all the results; the total
             time is about the time of the slowest source.
     """
-    api_results, nmap_ports = await asyncio.gather(
-        gather_intel(ip), scan_open_ports_async(ip))
+    api_results, nmap_result = await asyncio.gather(
+        gather_intel(ip), scan_nmap_async(ip))
     vt_data, shodan_data, abuse_data = api_results
+    nmap_ports, nmap_status = nmap_result
     return TargetDossier(ip=ip, vt_data=vt_data, abuse_data=abuse_data,
-                         nmap_ports=nmap_ports, shodan_data=shodan_data)
+                         nmap_ports=nmap_ports, shodan_data=shodan_data,
+                         nmap_status=nmap_status)
 
 
 def build_dossier(ip: str) -> TargetDossier:
@@ -686,30 +749,54 @@ def build_dossier(ip: str) -> TargetDossier:
     return asyncio.run(gather_all(ip))
 
 
+def save_report(dossier: TargetDossier, output_path: str) -> bool:
+    """Save the dossier as a JSON intelligence report.
+
+    Input: dossier (TargetDossier), the gathered intelligence;
+           output_path (str), the JSON file to write, e.g. report.json.
+    Output: True if the file was written, False otherwise (a
+            user-friendly [ERROR] line is printed instead of raising).
+    """
+    try:
+        with open(output_path, "w", encoding="utf-8") as report_file:
+            json.dump(dossier.to_report(), report_file, indent=JSON_INDENT)
+            report_file.write("\n")
+    except (OSError, TypeError, ValueError) as error:
+        print(f"[ERROR] Could not write the report to {output_path}: "
+              f"{error}", file=sys.stderr)
+        return False
+    return True
+
+
 def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
     """Define and parse the IntelBroker command-line arguments.
 
     Input: argv (list of str), the arguments to parse; None reads
            sys.argv[1:].
-    Output: an argparse.Namespace with the target IP (ip).
+    Output: an argparse.Namespace with the target IP (ip) and the
+            optional JSON report path (output).
     """
     parser = argparse.ArgumentParser(
         description="IntelBroker: automated threat intelligence on an IP.")
     parser.add_argument("ip", help="target IP address, e.g. 45.33.22.11")
+    parser.add_argument("-o", "--output",
+                        help="save the full dossier to this JSON file")
     return parser.parse_args(argv)
 
 
 def main(argv=None) -> Optional[TargetDossier]:
     """Build and print the intelligence dossier of a target IP.
 
-    The three sources are queried sequentially (VirusTotal, AbuseIPDB,
-    Nmap), stored in a TargetDossier and summarized on stdout.
+    Nmap and the APIs (VirusTotal, Shodan, AbuseIPDB) run in parallel;
+    the results are stored in a TargetDossier, summarized on stdout,
+    and saved as JSON when -o/--output is given.
 
     Input: argv, the command-line arguments: None reads sys.argv
-           (./intel_broker.py <ip>); a list such as ["1.2.3.4"] or a
-           single IP string such as "1.2.3.4" can also be given.
+           (./intel_broker.py <ip> [-o report.json]); a list such as
+           ["1.2.3.4", "-o", "report.json"] or a single IP string such
+           as "1.2.3.4" can also be given.
     Output: the filled TargetDossier, or None if the run was
-            interrupted.
+            interrupted or the report could not be saved.
     """
     if isinstance(argv, str):
         argv = [argv]
@@ -720,6 +807,10 @@ def main(argv=None) -> Optional[TargetDossier]:
         print("\n[ERROR] Interrupted by user.", file=sys.stderr)
         return None
     dossier.print_summary()
+    if arguments.output:
+        if not save_report(dossier, arguments.output):
+            return None
+        print(f"[*] Report saved to {arguments.output}")
     return dossier
 
 
