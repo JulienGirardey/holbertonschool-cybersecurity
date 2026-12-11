@@ -12,6 +12,7 @@ import json
 import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ElementTree
@@ -32,6 +33,8 @@ UNKNOWN_STATUS = "unknown"
 JSON_INDENT = 2
 NO_DATA = "No data"
 INTEL_SOURCES = ("virustotal", "shodan", "abuseipdb")
+CACHE_FILE = "cache.json"
+CACHE_TTL_SECONDS = 3600
 
 
 class FallbackRequestException(OSError):
@@ -701,24 +704,127 @@ async def scan_nmap_async(ip: str) -> Tuple[list, str]:
     return parse_nmap_xml(xml_output), parse_nmap_status(xml_output)
 
 
-async def gather_intel(ip: str) -> list:
-    """Query VirusTotal, Shodan and AbuseIPDB at the same time.
+def load_cache(cache_path: str = CACHE_FILE) -> dict:
+    """Load the API cache from its JSON file.
 
-    The three API tasks are launched together with asyncio.gather()
-    on one shared HTTP session, so the total time is about the time of
-    the slowest API (~1 s), not the sum of the three (~3 s).
+    The cache looks like:
+    {"1.2.3.4": {"virustotal": {"timestamp": 1765000000.0,
+                                "data": {...}}, ...}, ...}
+
+    Input: cache_path (str), the cache file (cache.json by default).
+    Output: the cache (dict); an empty dict if the file does not exist
+            or is not valid JSON (a [WARNING] line is printed then).
+    """
+    try:
+        with open(cache_path, "r", encoding="utf-8") as cache_file:
+            cache = json.load(cache_file)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        print(f"[WARNING] Ignoring unreadable cache {cache_path}: {error}",
+              file=sys.stderr)
+        return {}
+    return cache if isinstance(cache, dict) else {}
+
+
+def save_cache(cache: dict, cache_path: str = CACHE_FILE) -> bool:
+    """Write the API cache to its JSON file.
+
+    Input: cache (dict), the whole cache; cache_path (str), the file.
+    Output: True if the file was written, False otherwise (a
+            [WARNING] line is printed: the scan still works).
+    """
+    try:
+        with open(cache_path, "w", encoding="utf-8") as cache_file:
+            json.dump(cache, cache_file, indent=JSON_INDENT)
+            cache_file.write("\n")
+    except (OSError, TypeError, ValueError) as error:
+        print(f"[WARNING] Could not save the cache {cache_path}: {error}",
+              file=sys.stderr)
+        return False
+    return True
+
+
+def get_cached_result(cache: dict, ip: str, api_name: str,
+                      now: Optional[float] = None) -> Optional[dict]:
+    """Return a cached API answer if it is younger than one hour.
+
+    Input: cache (dict); ip (str); api_name (str), e.g. "virustotal";
+           now (float), the current time in seconds (time.time() if
+           None).
+    Output: the cached answer (dict) if the IP is in the cache for this
+            API AND its timestamp is less than CACHE_TTL_SECONDS old;
+            None otherwise (missing, expired or malformed entry).
+    """
+    if now is None:
+        now = time.time()
+    ip_entry = cache.get(ip)
+    if not isinstance(ip_entry, dict):
+        return None
+    entry = ip_entry.get(api_name)
+    if not isinstance(entry, dict):
+        return None
+    timestamp = entry.get("timestamp")
+    data = entry.get("data")
+    if not isinstance(timestamp, (int, float)) or not isinstance(data, dict):
+        return None
+    if now - timestamp >= CACHE_TTL_SECONDS:
+        return None
+    return data
+
+
+def store_in_cache(cache: dict, ip: str, api_name: str, data: dict,
+                   now: Optional[float] = None) -> None:
+    """Put a fresh API answer in the cache, with its timestamp.
+
+    Input: cache (dict), changed in place; ip (str); api_name (str);
+           data (dict), the API answer; now (float), the current time
+           in seconds (time.time() if None).
+    Output: none.
+    """
+    if now is None:
+        now = time.time()
+    if not isinstance(cache.get(ip), dict):
+        cache[ip] = {}
+    cache[ip][api_name] = {"timestamp": now, "data": data}
+
+
+async def gather_intel(ip: str) -> list:
+    """Query VirusTotal, Shodan and AbuseIPDB at the same time, with cache.
+
+    Before querying an API, the cache (cache.json) is checked: if this
+    IP was queried less than one hour ago, the cached answer is used.
+    The other APIs are launched together with asyncio.gather() on one
+    shared HTTP session, and their answers are saved to the cache.
 
     Input: ip (str), the target IP address.
     Output: a list of 3 dicts, in this order:
             [virustotal_data, shodan_data, abuseipdb_data];
             a source that failed gives {}.
     """
-    async with open_http_session() as session:
-        api_tasks = [query_api_async(session, api_name, ip)
-                     for api_name in INTEL_SOURCES]
-        results = await asyncio.gather(*api_tasks, return_exceptions=True)
-    return [result if isinstance(result, dict) else {}
-            for result in results]
+    cache = load_cache()
+    results = {}
+    apis_to_query = []
+    for api_name in INTEL_SOURCES:
+        cached_data = get_cached_result(cache, ip, api_name)
+        if cached_data is not None:
+            print(f"[CACHE] Using cached {api_name} data for {ip}")
+            results[api_name] = cached_data
+        else:
+            apis_to_query.append(api_name)
+    if apis_to_query:
+        async with open_http_session() as session:
+            api_tasks = [query_api_async(session, api_name, ip)
+                         for api_name in apis_to_query]
+            answers = await asyncio.gather(*api_tasks,
+                                           return_exceptions=True)
+        for api_name, answer in zip(apis_to_query, answers):
+            answer = answer if isinstance(answer, dict) else {}
+            results[api_name] = answer
+            if answer:
+                store_in_cache(cache, ip, api_name, answer)
+        save_cache(cache)
+    return [results[api_name] for api_name in INTEL_SOURCES]
 
 
 async def gather_all(ip: str) -> TargetDossier:

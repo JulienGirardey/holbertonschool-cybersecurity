@@ -75,6 +75,16 @@ Nmap also runs without blocking: `run_nmap_async(ip)` uses
 If `aiohttp` is missing, a small urllib-based session runs each request
 in a worker thread, so the queries still run in parallel.
 
+## 💾 Cache (`cache.json`)
+APIs cost money, so each answer is cached for 1 hour per IP and per API:
+```json
+{"1.2.3.4": {"virustotal": {"timestamp": 1765460000.0, "data": {...}}}}
+```
+Before querying an API, IntelBroker checks the cache: if the IP is there
+AND the entry is less than 1 hour old, the cached data is used
+(`[CACHE] Using cached virustotal data for 1.2.3.4`). Otherwise the API
+is queried and the answer is saved. Failed queries are not cached.
+
 ## 🔍 Nmap
 `run_nmap(ip)` runs `nmap -p 22,80 <ip> -oX -` and returns the XML report.
 `parse_nmap_xml(xml)` reads `host/ports/port` and returns the open ports, e.g. `[22, 80]`.
@@ -90,5 +100,5 @@ Only scan targets you are authorized to scan.
 | `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`, `fetch_api()`, `gather_intel()`, `run_nmap_async()`) |
 | `report.json` | Example JSON report (`-o report.json`) |
 | `requirements.txt` | Dependencies |
-| `.gitignore` | Ignores `venv/` and caches |
+| `.gitignore` | Ignores `venv/`, Python caches and `cache.json` |
 | `README.md` | This documentation |
