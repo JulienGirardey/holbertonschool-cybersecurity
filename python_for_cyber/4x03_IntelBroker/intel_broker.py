@@ -5,10 +5,11 @@ This module queries threat intelligence APIs (a local mock of
 VirusTotal, Shodan and AbuseIPDB on localhost:5000) and returns
 their answers as Python dictionaries.
 """
+import argparse
 import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
-from typing import List
+from typing import List, Optional
 
 import requests
 
@@ -20,6 +21,7 @@ NMAP_PORTS = "22,80"
 NMAP_TIMEOUT_SECONDS = 300
 COMMAND_NOT_FOUND = 127
 OPEN_STATE = "open"
+NO_DATA = "No data"
 
 
 def query_api(api_name: str, ip: str) -> dict:
@@ -182,20 +184,137 @@ def parse_nmap_xml(xml_data: str) -> list:
     return open_ports
 
 
-def main() -> int:
-    """Query the threat intelligence APIs for the IP on the command line.
+class TargetDossier:
+    """All the intelligence gathered about one target IP.
 
-    Input: sys.argv[1], the IP address to look up.
-    Output: prints one answer dict per API; returns 0 if every API
-            answered, 1 otherwise.
+    Attributes:
+        ip (str): the target IP address.
+        vt_data (dict): the VirusTotal answer ({} if none).
+        abuse_data (dict): the AbuseIPDB answer ({} if none).
+        nmap_ports (list): the open ports found by nmap ([] if none).
     """
-    if len(sys.argv) != 2:
-        print("Usage: ./intel_broker.py <ip>", file=sys.stderr)
+
+    def __init__(self, ip: str, vt_data: Optional[dict] = None,
+                 abuse_data: Optional[dict] = None,
+                 nmap_ports: Optional[list] = None) -> None:
+        """Create a dossier for a target.
+
+        Input: ip (str), the target; vt_data, abuse_data (dict) and
+               nmap_ports (list) are optional and default to empty.
+        Output: none.
+        """
+        self.ip = ip
+        self.vt_data = vt_data if vt_data is not None else {}
+        self.abuse_data = abuse_data if abuse_data is not None else {}
+        self.nmap_ports = nmap_ports if nmap_ports is not None else []
+
+    def to_dict(self) -> dict:
+        """Return the dossier as a plain dictionary.
+
+        Input: none.
+        Output: {"ip", "vt_data", "abuse_data", "nmap_ports"} (dict).
+        """
+        return {
+            "ip": self.ip,
+            "vt_data": self.vt_data,
+            "abuse_data": self.abuse_data,
+            "nmap_ports": self.nmap_ports,
+        }
+
+    def summary(self) -> str:
+        """Build a human-readable summary of the dossier.
+
+        Input: none.
+        Output: a multi-line summary (str): one line per source,
+                with "No data" when a source gave nothing.
+        """
+        lines = [f"=== Dossier: {self.ip} ==="]
+        if self.vt_data:
+            malicious = "YES" if self.vt_data.get("malicious") else "NO"
+            lines.append(f"[VirusTotal] Reputation score: "
+                         f"{self.vt_data.get('reputation_score', '?')}/10"
+                         f" | Malicious: {malicious}")
+        else:
+            lines.append(f"[VirusTotal] {NO_DATA}")
+        if self.abuse_data:
+            confidence = self.abuse_data.get("abuse_confidence_score", "?")
+            reports = self.abuse_data.get("reports", "?")
+            lines.append(f"[AbuseIPDB]  Abuse confidence: {confidence}%"
+                         f" | Reports: {reports}")
+        else:
+            lines.append(f"[AbuseIPDB]  {NO_DATA}")
+        if self.nmap_ports:
+            ports = ", ".join(str(port) for port in self.nmap_ports)
+            lines.append(f"[Nmap]       Open ports: {ports}")
+        else:
+            lines.append("[Nmap]       Open ports: none")
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        """Return the summary, so print(dossier) shows it.
+
+        Input: none.
+        Output: the summary (str).
+        """
+        return self.summary()
+
+
+def scan_open_ports(ip: str) -> list:
+    """Run nmap on a target and return its open ports.
+
+    Input: ip (str), the target IP address or hostname.
+    Output: list of open ports (int); an empty list if nmap fails
+            (a user-friendly [ERROR] line is printed).
+    """
+    try:
+        return parse_nmap_xml(run_nmap(ip))
+    except (NmapError, ValueError) as error:
+        print(f"[ERROR] Nmap scan failed: {error}", file=sys.stderr)
+        return []
+
+
+def build_dossier(ip: str) -> TargetDossier:
+    """Gather all the intelligence on a target, one source at a time.
+
+    The three queries run sequentially: VirusTotal, AbuseIPDB, Nmap.
+
+    Input: ip (str), the target IP address.
+    Output: a TargetDossier filled with the three results.
+    """
+    dossier = TargetDossier(ip)
+    dossier.vt_data = query_virustotal(ip)
+    dossier.abuse_data = query_abuseipdb(ip)
+    dossier.nmap_ports = scan_open_ports(ip)
+    return dossier
+
+
+def parse_arguments() -> argparse.Namespace:
+    """Define and parse the IntelBroker command-line arguments.
+
+    Input: none (reads sys.argv).
+    Output: an argparse.Namespace with the target IP (ip).
+    """
+    parser = argparse.ArgumentParser(
+        description="IntelBroker: automated threat intelligence on an IP.")
+    parser.add_argument("ip", help="target IP address, e.g. 45.33.22.11")
+    return parser.parse_args()
+
+
+def main() -> int:
+    """Build and print the intelligence dossier of the IP given on the CLI.
+
+    Input: the target IP as the first command-line argument.
+    Output: prints the dossier summary; returns 0 on success,
+            1 if the run was interrupted.
+    """
+    arguments = parse_arguments()
+    try:
+        dossier = build_dossier(arguments.ip)
+    except KeyboardInterrupt:
+        print("\n[ERROR] Interrupted by user.", file=sys.stderr)
         return 1
-    results = [query_virustotal(sys.argv[1]), query_abuseipdb(sys.argv[1])]
-    for result in results:
-        print(result)
-    return 0 if all(results) else 1
+    print(dossier.summary())
+    return 0
 
 
 if __name__ == "__main__":

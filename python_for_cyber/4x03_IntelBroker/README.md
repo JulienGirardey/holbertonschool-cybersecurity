@@ -30,6 +30,15 @@ curl http://localhost:5000/virustotal/8.8.8.8
 | `/shodan/<ip>` | `ip`, `ports`, `os`, `isp` |
 | `/abuseipdb/<ip>` | `ip`, `abuse_confidence_score` (0-100), `reports` |
 
+## 🚀 Usage
+```bash
+./intel_broker.py 127.0.0.1
+=== Dossier: 127.0.0.1 ===
+[VirusTotal] Reputation score: 1/10 | Malicious: NO
+[AbuseIPDB]  Abuse confidence: 43% | Reports: 5
+[Nmap]       Open ports: 22, 80
+```
+
 ## 🔍 Nmap
 `run_nmap(ip)` runs `nmap -p 22,80 <ip> -oX -` and returns the XML report.
 `parse_nmap_xml(xml)` reads `host/ports/port` and returns the open ports, e.g. `[22, 80]`.
@@ -42,7 +51,7 @@ Only scan targets you are authorized to scan.
 | File | Role |
 |------|------|
 | `mock_api.py` | Fake Threat Intelligence API on `localhost:5000` |
-| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`) |
+| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`) |
 | `requirements.txt` | Dependencies |
 | `.gitignore` | Ignores `venv/` and caches |
 | `README.md` | This documentation |
