@@ -6,12 +6,19 @@ VirusTotal, Shodan and AbuseIPDB on localhost:5000) and returns
 their answers as Python dictionaries.
 """
 import argparse
+import json
+import socket
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ElementTree
-from typing import List, Optional
+from typing import Callable, List, Optional, Tuple
 
-import requests
+try:
+    import requests
+except ImportError:
+    requests = None
 
 API_BASE_URL = "http://localhost:5000"
 REQUEST_TIMEOUT_SECONDS = 5
@@ -22,6 +29,67 @@ NMAP_TIMEOUT_SECONDS = 300
 COMMAND_NOT_FOUND = 127
 OPEN_STATE = "open"
 NO_DATA = "No data"
+
+
+class ApiUnreachableError(Exception):
+    """Raised when the API server cannot be reached at all."""
+
+
+JsonDecoder = Callable[[], object]
+
+
+def http_get_with_requests(url: str) -> Tuple[int, JsonDecoder]:
+    """Send a GET request with the requests library.
+
+    Input: url (str), the full URL to fetch.
+    Output: a tuple (status_code, decode_json), where decode_json()
+            returns the decoded JSON body (raises ValueError if invalid).
+    Raises: ApiUnreachableError if the server cannot be reached;
+            OSError for any other network failure.
+    """
+    try:
+        response = requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+    except requests.exceptions.ConnectionError as error:
+        raise ApiUnreachableError(str(error)) from None
+    except requests.exceptions.RequestException as error:
+        raise OSError(str(error)) from None
+    return response.status_code, response.json
+
+
+def http_get_with_urllib(url: str) -> Tuple[int, JsonDecoder]:
+    """Send a GET request with urllib (fallback when requests is missing).
+
+    Input: url (str), the full URL to fetch.
+    Output: a tuple (status_code, decode_json), where decode_json()
+            returns the decoded JSON body (raises ValueError if invalid).
+    Raises: ApiUnreachableError if the server cannot be reached;
+            OSError for any other network failure.
+    """
+    try:
+        with urllib.request.urlopen(url, timeout=REQUEST_TIMEOUT_SECONDS) \
+                as response:
+            body = response.read().decode("utf-8", errors="replace")
+            return response.status, lambda: json.loads(body)
+    except urllib.error.HTTPError as error:
+        return error.code, lambda: json.loads("")
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, ConnectionRefusedError):
+            raise ApiUnreachableError(str(error.reason)) from None
+        raise OSError(str(error.reason)) from None
+    except (socket.timeout, ConnectionError) as error:
+        raise OSError(str(error)) from None
+
+
+def http_get(url: str) -> Tuple[int, JsonDecoder]:
+    """Send a GET request, with requests if installed, else urllib.
+
+    Input: url (str), the full URL to fetch.
+    Output: a tuple (status_code, decode_json).
+    Raises: ApiUnreachableError or OSError on network failure.
+    """
+    if requests is not None:
+        return http_get_with_requests(url)
+    return http_get_with_urllib(url)
 
 
 def query_api(api_name: str, ip: str) -> dict:
@@ -38,21 +106,21 @@ def query_api(api_name: str, ip: str) -> dict:
     """
     url = f"{API_BASE_URL}/{api_name}/{ip}"
     try:
-        response = requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
-    except requests.exceptions.ConnectionError:
+        status_code, decode_json = http_get(url)
+    except ApiUnreachableError:
         print(f"[ERROR] Cannot reach the {api_name} API "
               f"({API_BASE_URL}). Is mock_api.py running?",
               file=sys.stderr)
         return {}
-    except requests.exceptions.RequestException as error:
+    except (OSError, ValueError) as error:
         print(f"[ERROR] {api_name} request failed: {error}", file=sys.stderr)
         return {}
-    if response.status_code != HTTP_OK:
-        print(f"[ERROR] {api_name} answered with status "
-              f"{response.status_code}.", file=sys.stderr)
+    if status_code != HTTP_OK:
+        print(f"[ERROR] {api_name} answered with status {status_code}.",
+              file=sys.stderr)
         return {}
     try:
-        payload = response.json()
+        payload = decode_json()
     except ValueError:
         print(f"[ERROR] {api_name} sent an invalid JSON answer.",
               file=sys.stderr)
