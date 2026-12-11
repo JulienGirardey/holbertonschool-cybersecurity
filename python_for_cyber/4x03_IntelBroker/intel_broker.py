@@ -9,6 +9,7 @@ dossier use asyncio + aiohttp (non-blocking I/O).
 import argparse
 import asyncio
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -35,6 +36,7 @@ NO_DATA = "No data"
 INTEL_SOURCES = ("virustotal", "shodan", "abuseipdb")
 CACHE_FILE = "cache.json"
 CACHE_TTL_SECONDS = 3600
+MAX_CONCURRENT_REQUESTS = 5
 
 
 class FallbackRequestException(OSError):
@@ -789,6 +791,22 @@ def store_in_cache(cache: dict, ip: str, api_name: str, data: dict,
     cache[ip][api_name] = {"timestamp": now, "data": data}
 
 
+async def query_api_limited(semaphore: asyncio.Semaphore, session,
+                            api_name: str, ip: str) -> dict:
+    """Query one API, waiting for a free slot of the rate limiter.
+
+    "async with semaphore" takes one of the MAX_CONCURRENT_REQUESTS
+    slots; if they are all taken, the coroutine waits (without
+    blocking the event loop) until another request gives its slot back.
+
+    Input: semaphore (asyncio.Semaphore), the shared rate limiter;
+           session, the HTTP session; api_name (str); ip (str).
+    Output: the JSON answer as a dict ({} on error).
+    """
+    async with semaphore:
+        return await query_api_async(session, api_name, ip)
+
+
 async def gather_intel(ip: str) -> list:
     """Query VirusTotal, Shodan and AbuseIPDB at the same time, with cache.
 
@@ -796,6 +814,8 @@ async def gather_intel(ip: str) -> list:
     IP was queried less than one hour ago, the cached answer is used.
     The other APIs are launched together with asyncio.gather() on one
     shared HTTP session, and their answers are saved to the cache.
+    An asyncio.Semaphore(5) limits the number of requests running at
+    the same time, to respect the API limits.
 
     Input: ip (str), the target IP address.
     Output: a list of 3 dicts, in this order:
@@ -813,8 +833,9 @@ async def gather_intel(ip: str) -> list:
         else:
             apis_to_query.append(api_name)
     if apis_to_query:
+        semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
         async with open_http_session() as session:
-            api_tasks = [query_api_async(session, api_name, ip)
+            api_tasks = [query_api_limited(semaphore, session, api_name, ip)
                          for api_name in apis_to_query]
             answers = await asyncio.gather(*api_tasks,
                                            return_exceptions=True)
@@ -890,6 +911,23 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def silence_stdout() -> None:
+    """Send stdout to /dev/null after its reader went away.
+
+    Called when the output is piped to a command that stops reading
+    early (e.g. "| head"), so Python exits without a BrokenPipeError
+    traceback.
+
+    Input: none.
+    Output: none.
+    """
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+    except (OSError, ValueError):
+        pass
+
+
 def main(argv=None) -> Optional[TargetDossier]:
     """Build and print the intelligence dossier of a target IP.
 
@@ -912,11 +950,14 @@ def main(argv=None) -> Optional[TargetDossier]:
     except KeyboardInterrupt:
         print("\n[ERROR] Interrupted by user.", file=sys.stderr)
         return None
-    dossier.print_summary()
-    if arguments.output:
-        if not save_report(dossier, arguments.output):
-            return None
-        print(f"[*] Report saved to {arguments.output}")
+    try:
+        dossier.print_summary()
+        if arguments.output:
+            if not save_report(dossier, arguments.output):
+                return None
+            print(f"[*] Report saved to {arguments.output}")
+    except BrokenPipeError:
+        silence_stdout()
     return dossier
 
 

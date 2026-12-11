@@ -75,6 +75,10 @@ Nmap also runs without blocking: `run_nmap_async(ip)` uses
 If `aiohttp` is missing, a small urllib-based session runs each request
 in a worker thread, so the queries still run in parallel.
 
+## 🚦 Rate limiter
+`gather_intel()` shares one `asyncio.Semaphore(5)` between its API tasks:
+at most 5 requests run at the same time, the others wait for a free slot.
+
 ## 💾 Cache (`cache.json`)
 APIs cost money, so each answer is cached for 1 hour per IP and per API:
 ```json
