@@ -356,34 +356,42 @@ def build_dossier(ip: str) -> TargetDossier:
     return dossier
 
 
-def parse_arguments() -> argparse.Namespace:
+def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
     """Define and parse the IntelBroker command-line arguments.
 
-    Input: none (reads sys.argv).
+    Input: argv (list of str), the arguments to parse; None reads
+           sys.argv[1:].
     Output: an argparse.Namespace with the target IP (ip).
     """
     parser = argparse.ArgumentParser(
         description="IntelBroker: automated threat intelligence on an IP.")
     parser.add_argument("ip", help="target IP address, e.g. 45.33.22.11")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main() -> int:
-    """Build and print the intelligence dossier of the IP given on the CLI.
+def main(argv=None) -> Optional[TargetDossier]:
+    """Build and print the intelligence dossier of a target IP.
 
-    Input: the target IP as the first command-line argument.
-    Output: prints the dossier summary; returns 0 on success,
-            1 if the run was interrupted.
+    The three sources are queried sequentially (VirusTotal, AbuseIPDB,
+    Nmap), stored in a TargetDossier and summarized on stdout.
+
+    Input: argv, the command-line arguments: None reads sys.argv
+           (./intel_broker.py <ip>); a list such as ["1.2.3.4"] or a
+           single IP string such as "1.2.3.4" can also be given.
+    Output: the filled TargetDossier, or None if the run was
+            interrupted.
     """
-    arguments = parse_arguments()
+    if isinstance(argv, str):
+        argv = [argv]
+    arguments = parse_arguments(argv)
     try:
         dossier = build_dossier(arguments.ip)
     except KeyboardInterrupt:
         print("\n[ERROR] Interrupted by user.", file=sys.stderr)
-        return 1
+        return None
     print(dossier.summary())
-    return 0
+    return dossier
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(0 if main() is not None else 1)
