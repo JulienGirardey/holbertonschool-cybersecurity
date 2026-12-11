@@ -37,6 +37,7 @@ Only scan targets you are authorized to scan.
 | File | Role |
 |------|------|
 | `mock_api.py` | Fake Threat Intelligence API on `localhost:5000` |
+| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`) |
 | `requirements.txt` | Dependencies |
 | `.gitignore` | Ignores `venv/` and caches |
 | `README.md` | This documentation |
