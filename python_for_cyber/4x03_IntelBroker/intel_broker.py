@@ -38,6 +38,38 @@ INTEL_SOURCES = ("virustotal", "shodan", "abuseipdb")
 CACHE_FILE = "cache.json"
 CACHE_TTL_SECONDS = 3600
 MAX_CONCURRENT_REQUESTS = 5
+SOURCE_DISPLAY_NAMES = {
+    "virustotal": "VirusTotal",
+    "shodan": "Shodan",
+    "abuseipdb": "AbuseIPDB",
+}
+QUIET = 0
+NORMAL = 1
+VERBOSE = 2
+verbosity = NORMAL
+
+
+def log_status(message: str, level: int = NORMAL) -> None:
+    """Print a status message if the verbosity level allows it.
+
+    Levels: QUIET (0, -q) shows nothing, NORMAL (1, default) shows the
+    main steps, VERBOSE (2, -v) adds details such as timings.
+
+    Input: message (str), e.g. "[+] Nmap finished."; level (int), the
+           minimum verbosity needed to show it.
+    Output: none (prints on stdout).
+    """
+    if verbosity >= level:
+        print(message, flush=True)
+
+
+def display_name(api_name: str) -> str:
+    """Return the readable name of an API, e.g. "VirusTotal".
+
+    Input: api_name (str), e.g. "virustotal".
+    Output: the display name (str); the api_name itself if unknown.
+    """
+    return SOURCE_DISPLAY_NAMES.get(api_name, api_name)
 
 
 class FallbackRequestException(OSError):
@@ -773,11 +805,16 @@ async def scan_nmap_async(ip: str) -> Tuple[list, str]:
     Output: a tuple (open_ports, status), e.g. ([22, 80], "up");
             ([], "unknown") if nmap fails (an [ERROR] line is printed).
     """
+    log_status(f"[+] Running Nmap on {ip}...")
+    start_time = time.perf_counter()
     try:
         xml_output = await run_nmap_async(ip)
     except (NmapError, ValueError) as error:
         print(f"[ERROR] Nmap scan failed: {error}", file=sys.stderr)
         return [], UNKNOWN_STATUS
+    log_status("[+] Nmap finished.")
+    log_status(f"[*] Nmap took {time.perf_counter() - start_time:.2f}s.",
+               VERBOSE)
     return parse_nmap_xml(xml_output), parse_nmap_status(xml_output)
 
 
@@ -879,7 +916,13 @@ async def query_api_limited(semaphore: asyncio.Semaphore, session,
     Output: the JSON answer as a dict ({} on error).
     """
     async with semaphore:
-        return await query_api_async(session, api_name, ip)
+        start_time = time.perf_counter()
+        answer = await query_api_async(session, api_name, ip)
+    elapsed = time.perf_counter() - start_time
+    state = "unavailable" if is_unavailable(answer) else "OK"
+    log_status(f"[*] {display_name(api_name)} answered in {elapsed:.2f}s "
+               f"({state}).", VERBOSE)
+    return answer
 
 
 async def gather_intel(ip: str) -> list:
@@ -903,10 +946,13 @@ async def gather_intel(ip: str) -> list:
     for api_name in INTEL_SOURCES:
         cached_data = get_cached_result(cache, ip, api_name)
         if cached_data is not None:
-            print(f"[CACHE] Using cached {api_name} data for {ip}")
+            log_status(f"[CACHE] {display_name(api_name)}: using cached "
+                       f"data for {ip} (less than 1 hour old).")
             results[api_name] = cached_data
         else:
             apis_to_query.append(api_name)
+    for api_name in apis_to_query:
+        log_status(f"[+] Querying {display_name(api_name)}...")
     if apis_to_query:
         semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
         async with open_http_session() as session:
@@ -976,14 +1022,20 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
     Input: argv (list of str), the arguments to parse; None reads
            sys.argv[1:].
-    Output: an argparse.Namespace with the target IP (ip) and the
-            optional JSON report path (output).
+    Output: an argparse.Namespace with the target IP (ip), the
+            optional JSON report path (output) and the verbosity
+            flags (verbose, quiet).
     """
     parser = argparse.ArgumentParser(
         description="IntelBroker: automated threat intelligence on an IP.")
     parser.add_argument("ip", help="target IP address, e.g. 45.33.22.11")
     parser.add_argument("-o", "--output",
                         help="save the full dossier to this JSON file")
+    verbosity_group = parser.add_mutually_exclusive_group()
+    verbosity_group.add_argument("-v", "--verbose", action="store_true",
+                                 help="show more details (timings)")
+    verbosity_group.add_argument("-q", "--quiet", action="store_true",
+                                 help="hide the status messages")
     return parser.parse_args(argv)
 
 
@@ -1011,16 +1063,27 @@ def main(argv=None) -> Optional[TargetDossier]:
     the results are stored in a TargetDossier, summarized on stdout,
     and saved as JSON when -o/--output is given.
 
+    Status messages ("[+] Querying VirusTotal...", "[+] Nmap
+    finished.", "[SUCCESS] Report generated.") are shown by default;
+    -v adds timings, -q hides them.
+
     Input: argv, the command-line arguments: None reads sys.argv
-           (./intel_broker.py <ip> [-o report.json]); a list such as
-           ["1.2.3.4", "-o", "report.json"] or a single IP string such
-           as "1.2.3.4" can also be given.
+           (./intel_broker.py <ip> [-o report.json] [-v | -q]); a list
+           such as ["1.2.3.4", "-o", "report.json"] or a single IP
+           string such as "1.2.3.4" can also be given.
     Output: the filled TargetDossier, or None if the run was
             interrupted or the report could not be saved.
     """
+    global verbosity
     if isinstance(argv, str):
         argv = [argv]
     arguments = parse_arguments(argv)
+    verbosity = NORMAL
+    if arguments.verbose:
+        verbosity = VERBOSE
+    elif arguments.quiet:
+        verbosity = QUIET
+    start_time = time.perf_counter()
     try:
         dossier = build_dossier(arguments.ip)
     except KeyboardInterrupt:
@@ -1031,7 +1094,10 @@ def main(argv=None) -> Optional[TargetDossier]:
         if arguments.output:
             if not save_report(dossier, arguments.output):
                 return None
-            print(f"[*] Report saved to {arguments.output}")
+            log_status(f"[*] Report saved to {arguments.output}")
+        log_status(f"[*] Total time: {time.perf_counter() - start_time:.2f}s",
+                   VERBOSE)
+        log_status("[SUCCESS] Report generated.")
     except BrokenPipeError:
         silence_stdout()
     return dossier

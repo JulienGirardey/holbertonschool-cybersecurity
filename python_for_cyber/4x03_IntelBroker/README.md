@@ -32,13 +32,27 @@ curl http://localhost:5000/virustotal/8.8.8.8
 
 ## 🚀 Usage
 ```bash
-./intel_broker.py 127.0.0.1
-=== Dossier: 127.0.0.1 ===
-[VirusTotal] Reputation score: 1/10 | Malicious: NO
-[AbuseIPDB]  Abuse confidence: 43% | Reports: 5
-[Shodan]     OS: Linux | ISP: CloudNet | Known ports: 22, 80
-[Nmap]       Open ports: 22, 80
+./intel_broker.py 1.2.3.4 -o report.json
+[+] Querying VirusTotal...
+[+] Querying Shodan...
+[+] Querying AbuseIPDB...
+[+] Running Nmap on 1.2.3.4...
+[+] Nmap finished.
+=== Dossier: 1.2.3.4 ===
+[VirusTotal] Reputation score: 3/10 | Malicious: NO
+[AbuseIPDB]  Abuse confidence: 28% | Reports: 20
+[Shodan]     OS: Linux | ISP: CloudNet | Known ports: 443
+[Nmap]       Open ports: 80
+[*] Report saved to report.json
+[SUCCESS] Report generated.
 ```
+
+| Option | Meaning |
+|--------|---------|
+| `ip` | Target IP address (required) |
+| `-o`, `--output` | Save the full dossier to a JSON file |
+| `-v`, `--verbose` | Show more details (timings of each source) |
+| `-q`, `--quiet` | Hide the status messages (summary only) |
 
 ## 📄 JSON report
 ```bash
