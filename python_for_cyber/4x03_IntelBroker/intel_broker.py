@@ -28,6 +28,7 @@ NMAP_TIMEOUT_SECONDS = 300
 COMMAND_NOT_FOUND = 127
 OPEN_STATE = "open"
 NO_DATA = "No data"
+INTEL_SOURCES = ("virustotal", "shodan", "abuseipdb")
 
 
 class FallbackRequestException(OSError):
@@ -212,6 +213,106 @@ def get_network_errors() -> tuple:
     return errors
 
 
+class FallbackAsyncResponse:
+    """Async response with the aiohttp interface (status, json()).
+
+    Used only by FallbackAsyncSession, when aiohttp is not installed.
+    """
+
+    def __init__(self, response: FallbackResponse) -> None:
+        """Wrap a finished FallbackResponse.
+
+        Input: response, the FallbackResponse returned by fallback_get.
+        Output: none.
+        """
+        self.status = response.status_code
+        self._response = response
+
+    async def json(self) -> object:
+        """Decode the body as JSON.
+
+        Input: none.
+        Output: the decoded JSON value.
+        Raises: ValueError if the body is not valid JSON.
+        """
+        return self._response.json()
+
+    async def __aenter__(self) -> "FallbackAsyncResponse":
+        """Enter "async with": return the response itself."""
+        return self
+
+    async def __aexit__(self, *exc_info) -> bool:
+        """Leave "async with": nothing to close, errors propagate."""
+        return False
+
+
+class FallbackAsyncRequest:
+    """Awaitable GET request returned by FallbackAsyncSession.get()."""
+
+    def __init__(self, url: str) -> None:
+        """Remember the URL to fetch.
+
+        Input: url (str).
+        Output: none.
+        """
+        self.url = url
+        self._response = None
+
+    async def __aenter__(self) -> FallbackAsyncResponse:
+        """Run the blocking urllib GET in a worker thread.
+
+        Input: none.
+        Output: a FallbackAsyncResponse.
+        Raises: OSError (FallbackConnectionError...) on network failure.
+        """
+        loop = asyncio.get_running_loop()
+        response = await loop.run_in_executor(None, fallback_get, self.url)
+        self._response = FallbackAsyncResponse(response)
+        return self._response
+
+    async def __aexit__(self, *exc_info) -> bool:
+        """Leave "async with": nothing to close, errors propagate."""
+        return False
+
+
+class FallbackAsyncSession:
+    """Minimal stand-in for aiohttp.ClientSession (GET only).
+
+    Used when aiohttp is not installed: each GET runs urllib in a
+    worker thread, so several requests still run at the same time.
+    """
+
+    def get(self, url: str) -> FallbackAsyncRequest:
+        """Prepare a GET request, used with "async with".
+
+        Input: url (str).
+        Output: a FallbackAsyncRequest.
+        """
+        return FallbackAsyncRequest(url)
+
+    async def __aenter__(self) -> "FallbackAsyncSession":
+        """Enter "async with": return the session itself."""
+        return self
+
+    async def __aexit__(self, *exc_info) -> bool:
+        """Leave "async with": nothing to close, errors propagate."""
+        return False
+
+
+def open_http_session():
+    """Open the HTTP session used by the async API queries.
+
+    Input: none.
+    Output: an aiohttp.ClientSession (5 s timeout) if aiohttp is
+            installed, else a FallbackAsyncSession. Use it with
+            "async with".
+    """
+    if aiohttp is None:
+        return FallbackAsyncSession()
+    timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
+    return aiohttp.ClientSession(timeout=timeout)
+
+
 async def fetch_api(session, url: str) -> dict:
     """Fetch one API URL with aiohttp, without blocking the event loop.
 
@@ -372,12 +473,14 @@ class TargetDossier:
         vt_data (dict): the VirusTotal answer ({} if none).
         abuse_data (dict): the AbuseIPDB answer ({} if none).
         nmap_ports (list): the open ports found by nmap ([] if none).
+        shodan_data (dict): the Shodan answer ({} if none).
     """
 
     ip: str = ""
     vt_data: dict = field(default_factory=dict)
     abuse_data: dict = field(default_factory=dict)
     nmap_ports: list = field(default_factory=list)
+    shodan_data: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Replace missing (None) data with empty containers.
@@ -393,12 +496,15 @@ class TargetDossier:
             self.abuse_data = {}
         if self.nmap_ports is None:
             self.nmap_ports = []
+        if self.shodan_data is None:
+            self.shodan_data = {}
 
     def to_dict(self) -> dict:
         """Return the dossier as a plain dictionary.
 
         Input: none.
-        Output: {"ip", "vt_data", "abuse_data", "nmap_ports"} (dict).
+        Output: {"ip", "vt_data", "abuse_data", "nmap_ports",
+                "shodan_data"} (dict).
         """
         return asdict(self)
 
@@ -424,6 +530,15 @@ class TargetDossier:
                          f" | Reports: {reports}")
         else:
             lines.append(f"[AbuseIPDB]  {NO_DATA}")
+        if self.shodan_data:
+            known_ports = ", ".join(
+                str(port) for port in self.shodan_data.get("ports", []))
+            lines.append(f"[Shodan]     OS: "
+                         f"{self.shodan_data.get('os', '?')} | ISP: "
+                         f"{self.shodan_data.get('isp', '?')} | Known ports: "
+                         f"{known_ports or 'none'}")
+        else:
+            lines.append(f"[Shodan]     {NO_DATA}")
         if self.nmap_ports:
             ports = ", ".join(str(port) for port in self.nmap_ports)
             lines.append(f"[Nmap]       Open ports: {ports}")
@@ -462,37 +577,40 @@ def scan_open_ports(ip: str) -> list:
         return []
 
 
-async def collect_api_intel(ip: str) -> dict:
-    """Query the threat intelligence APIs with one aiohttp session.
+async def gather_intel(ip: str) -> list:
+    """Query VirusTotal, Shodan and AbuseIPDB at the same time.
+
+    The three API tasks are launched together with asyncio.gather()
+    on one shared HTTP session, so the total time is about the time of
+    the slowest API (~1 s), not the sum of the three (~3 s).
 
     Input: ip (str), the target IP address.
-    Output: {"virustotal": dict, "abuseipdb": dict}, each {} on error.
+    Output: a list of 3 dicts, in this order:
+            [virustotal_data, shodan_data, abuseipdb_data];
+            a source that failed gives {}.
     """
-    timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        vt_data = await query_api_async(session, "virustotal", ip)
-        abuse_data = await query_api_async(session, "abuseipdb", ip)
-    return {"virustotal": vt_data, "abuseipdb": abuse_data}
+    async with open_http_session() as session:
+        api_tasks = [query_api_async(session, api_name, ip)
+                     for api_name in INTEL_SOURCES]
+        results = await asyncio.gather(*api_tasks, return_exceptions=True)
+    return [result if isinstance(result, dict) else {}
+            for result in results]
 
 
 def build_dossier(ip: str) -> TargetDossier:
     """Gather all the intelligence on a target into a TargetDossier.
 
-    The APIs (VirusTotal, AbuseIPDB) are queried with asyncio and
-    aiohttp, then nmap runs. If aiohttp is not installed, the APIs are
-    queried with the synchronous requests client instead.
+    The three APIs (VirusTotal, Shodan, AbuseIPDB) are queried in
+    parallel with gather_intel(), then nmap runs.
 
     Input: ip (str), the target IP address.
-    Output: a TargetDossier filled with the three results.
+    Output: a TargetDossier filled with all the results.
     """
     dossier = TargetDossier(ip)
-    if aiohttp is not None:
-        api_results = asyncio.run(collect_api_intel(ip))
-        dossier.vt_data = api_results["virustotal"]
-        dossier.abuse_data = api_results["abuseipdb"]
-    else:
-        dossier.vt_data = query_virustotal(ip)
-        dossier.abuse_data = query_abuseipdb(ip)
+    vt_data, shodan_data, abuse_data = asyncio.run(gather_intel(ip))
+    dossier.vt_data = vt_data
+    dossier.shodan_data = shodan_data
+    dossier.abuse_data = abuse_data
     dossier.nmap_ports = scan_open_ports(ip)
     return dossier
 

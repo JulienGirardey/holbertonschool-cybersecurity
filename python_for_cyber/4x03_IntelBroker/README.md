@@ -36,14 +36,22 @@ curl http://localhost:5000/virustotal/8.8.8.8
 === Dossier: 127.0.0.1 ===
 [VirusTotal] Reputation score: 1/10 | Malicious: NO
 [AbuseIPDB]  Abuse confidence: 43% | Reports: 5
+[Shodan]     OS: Linux | ISP: CloudNet | Known ports: 22, 80
 [Nmap]       Open ports: 22, 80
 ```
 
 ## ⚡ Async API calls
-`fetch_api(session, url)` is an `async` function that uses `aiohttp`.
-The dossier queries the APIs through one `aiohttp.ClientSession`
-inside `asyncio.run()`. If `aiohttp` is missing, the synchronous
-`requests` client (`query_virustotal()`, `query_abuseipdb()`) is used.
+- `fetch_api(session, url)`: one non-blocking GET with `aiohttp`.
+- `gather_intel(ip)`: launches VirusTotal, Shodan and AbuseIPDB together
+  with `asyncio.gather()` and returns `[vt, shodan, abuse]`.
+
+| Mode | 3 APIs answering in 1 s each |
+|------|------------------------------|
+| Sequential (`await` one after the other) | ~3 s |
+| Parallel (`asyncio.gather`) | ~1 s |
+
+If `aiohttp` is missing, a small urllib-based session runs each request
+in a worker thread, so the queries still run in parallel.
 
 ## 🔍 Nmap
 `run_nmap(ip)` runs `nmap -p 22,80 <ip> -oX -` and returns the XML report.
@@ -57,7 +65,7 @@ Only scan targets you are authorized to scan.
 | File | Role |
 |------|------|
 | `mock_api.py` | Fake Threat Intelligence API on `localhost:5000` |
-| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`, `fetch_api()`) |
+| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`, `fetch_api()`, `gather_intel()`) |
 | `requirements.txt` | Dependencies |
 | `.gitignore` | Ignores `venv/` and caches |
 | `README.md` | This documentation |
