@@ -5,13 +5,19 @@ This module queries threat intelligence APIs (a local mock of
 VirusTotal, Shodan and AbuseIPDB on localhost:5000) and returns
 their answers as Python dictionaries.
 """
+import subprocess
 import sys
+from typing import List
 
 import requests
 
 API_BASE_URL = "http://localhost:5000"
 REQUEST_TIMEOUT_SECONDS = 5
 HTTP_OK = 200
+NMAP_BINARY = "nmap"
+NMAP_PORTS = "22,80"
+NMAP_TIMEOUT_SECONDS = 300
+COMMAND_NOT_FOUND = 127
 
 
 def query_api(api_name: str, ip: str) -> dict:
@@ -75,6 +81,70 @@ def query_abuseipdb(ip: str) -> dict:
             an empty dict on error.
     """
     return query_api("abuseipdb", ip)
+
+
+class NmapError(subprocess.CalledProcessError, RuntimeError):
+    """Raised when the nmap command cannot run or ends with an error.
+
+    It is both a subprocess.CalledProcessError (it keeps returncode,
+    cmd and stderr) and a RuntimeError.
+    """
+
+    def __str__(self) -> str:
+        """Return a readable message with the return code and stderr.
+
+        Input: none.
+        Output: the error message (str).
+        """
+        details = (self.stderr or "").strip()
+        message = f"nmap failed with return code {self.returncode}"
+        return f"{message}: {details}" if details else message
+
+
+def build_nmap_command(ip: str) -> List[str]:
+    """Build the nmap command line for a target.
+
+    The command is a list (no shell), so the target cannot inject
+    extra shell commands.
+
+    Input: ip (str), the IP address or hostname to scan.
+    Output: ["nmap", "-p", "22,80", <ip>, "-oX", "-"]; "-oX -" writes
+            the XML report to stdout.
+    Raises: ValueError if the target is empty or starts with "-"
+            (it would be read by nmap as an option).
+    """
+    target = ip.strip() if isinstance(ip, str) else ""
+    if not target or target.startswith("-"):
+        raise ValueError(f"invalid nmap target '{ip}'")
+    return [NMAP_BINARY, "-p", NMAP_PORTS, target, "-oX", "-"]
+
+
+def run_nmap(ip: str) -> str:
+    """Run nmap on ports 22 and 80 of a target and return its XML.
+
+    Executes: nmap -p 22,80 <ip> -oX -
+
+    Input: ip (str), the IP address or hostname to scan.
+    Output: the raw XML report (str) printed by nmap on stdout.
+    Raises: NmapError if nmap is missing, times out, or exits with a
+            non-zero return code; ValueError if the target is invalid.
+    """
+    command = build_nmap_command(ip)
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=NMAP_TIMEOUT_SECONDS)
+    except FileNotFoundError:
+        raise NmapError(COMMAND_NOT_FOUND, command,
+                        stderr="nmap is not installed") from None
+    except subprocess.TimeoutExpired:
+        raise NmapError(-1, command, stderr="nmap timed out") from None
+    if completed.returncode != 0:
+        raise NmapError(completed.returncode, command,
+                        output=completed.stdout, stderr=completed.stderr)
+    xml_output = completed.stdout
+    if isinstance(xml_output, bytes):
+        xml_output = xml_output.decode("utf-8", errors="replace")
+    return xml_output
 
 
 def main() -> int:

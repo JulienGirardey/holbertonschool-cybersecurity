@@ -30,6 +30,10 @@ curl http://localhost:5000/virustotal/8.8.8.8
 | `/shodan/<ip>` | `ip`, `ports`, `os`, `isp` |
 | `/abuseipdb/<ip>` | `ip`, `abuse_confidence_score` (0-100), `reports` |
 
+## 🔍 Nmap
+`run_nmap(ip)` runs `nmap -p 22,80 <ip> -oX -` and returns the XML report.
+Install it first: `sudo apt install nmap`.
+
 ## ⚠️ Legal
 Only scan targets you are authorized to scan.
 
@@ -37,7 +41,7 @@ Only scan targets you are authorized to scan.
 | File | Role |
 |------|------|
 | `mock_api.py` | Fake Threat Intelligence API on `localhost:5000` |
-| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`) |
+| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`) |
 | `requirements.txt` | Dependencies |
 | `.gitignore` | Ignores `venv/` and caches |
 | `README.md` | This documentation |
