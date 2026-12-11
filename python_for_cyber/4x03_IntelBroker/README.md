@@ -39,6 +39,12 @@ curl http://localhost:5000/virustotal/8.8.8.8
 [Nmap]       Open ports: 22, 80
 ```
 
+## ⚡ Async API calls
+`fetch_api(session, url)` is an `async` function that uses `aiohttp`.
+The dossier queries the APIs through one `aiohttp.ClientSession`
+inside `asyncio.run()`. If `aiohttp` is missing, the synchronous
+`requests` client (`query_virustotal()`, `query_abuseipdb()`) is used.
+
 ## 🔍 Nmap
 `run_nmap(ip)` runs `nmap -p 22,80 <ip> -oX -` and returns the XML report.
 `parse_nmap_xml(xml)` reads `host/ports/port` and returns the open ports, e.g. `[22, 80]`.
@@ -51,7 +57,7 @@ Only scan targets you are authorized to scan.
 | File | Role |
 |------|------|
 | `mock_api.py` | Fake Threat Intelligence API on `localhost:5000` |
-| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`) |
+| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`, `fetch_api()`) |
 | `requirements.txt` | Dependencies |
 | `.gitignore` | Ignores `venv/` and caches |
 | `README.md` | This documentation |

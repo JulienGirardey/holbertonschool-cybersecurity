@@ -2,10 +2,12 @@
 """IntelBroker: automated threat intelligence for an IP address.
 
 This module queries threat intelligence APIs (a local mock of
-VirusTotal, Shodan and AbuseIPDB on localhost:5000) and returns
-their answers as Python dictionaries.
+VirusTotal, Shodan and AbuseIPDB on localhost:5000), runs nmap, and
+aggregates everything into a TargetDossier. The API calls of the
+dossier use asyncio + aiohttp (non-blocking I/O).
 """
 import argparse
+import asyncio
 import json
 import socket
 import subprocess
@@ -108,6 +110,20 @@ except ImportError:
     )
     sys.modules.setdefault("requests", requests)
 
+try:
+    import aiohttp
+except ImportError:
+    aiohttp = None
+
+
+def build_api_url(api_name: str, ip: str) -> str:
+    """Build the URL of a threat intelligence API for an IP.
+
+    Input: api_name (str), e.g. "virustotal"; ip (str), e.g. "1.2.3.4".
+    Output: the URL (str), e.g. "http://localhost:5000/virustotal/1.2.3.4".
+    """
+    return f"{API_BASE_URL}/{api_name}/{ip}"
+
 
 def query_api(api_name: str, ip: str) -> dict:
     """Send a GET request to one threat intelligence API of the mock.
@@ -121,7 +137,7 @@ def query_api(api_name: str, ip: str) -> dict:
             unreachable, does not answer with status 200, or sends
             invalid JSON (a user-friendly [ERROR] line is printed).
     """
-    url = f"{API_BASE_URL}/{api_name}/{ip}"
+    url = build_api_url(api_name, ip)
     try:
         response = requests.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
     except requests.exceptions.ConnectionError:
@@ -170,6 +186,80 @@ def query_abuseipdb(ip: str) -> dict:
             an empty dict on error.
     """
     return query_api("abuseipdb", ip)
+
+
+def get_api_name(url: str) -> str:
+    """Read the API name from an API URL, for error messages.
+
+    Input: url (str), e.g. "http://localhost:5000/virustotal/1.2.3.4".
+    Output: the API name (str), e.g. "virustotal", or the URL itself
+            if it does not have the expected shape.
+    """
+    parts = url.rstrip("/").split("/")
+    return parts[-2] if len(parts) >= 2 else url
+
+
+def get_network_errors() -> tuple:
+    """List the exceptions that a failed aiohttp request can raise.
+
+    Input: none.
+    Output: a tuple of exception classes: timeouts, OS/network errors,
+            and aiohttp.ClientError when aiohttp is installed.
+    """
+    errors = (asyncio.TimeoutError, OSError)
+    if aiohttp is not None:
+        errors += (aiohttp.ClientError,)
+    return errors
+
+
+async def fetch_api(session, url: str) -> dict:
+    """Fetch one API URL with aiohttp, without blocking the event loop.
+
+    While this coroutine waits for the server (await), the event loop
+    can run other coroutines, so several APIs can be queried at once.
+
+    Input: session (aiohttp.ClientSession), the shared HTTP session;
+           url (str), the API URL to GET.
+    Output: the JSON answer as a dict; an empty dict if the API is
+            unreachable, does not answer with status 200, or sends
+            invalid JSON (a user-friendly [ERROR] line is printed).
+    """
+    api_name = get_api_name(url)
+    try:
+        async with session.get(url) as response:
+            if response.status != HTTP_OK:
+                print(f"[ERROR] {api_name} answered with status "
+                      f"{response.status}.", file=sys.stderr)
+                return {}
+            payload = await response.json()
+    except ValueError:
+        print(f"[ERROR] {api_name} sent an invalid JSON answer.",
+              file=sys.stderr)
+        return {}
+    except asyncio.TimeoutError:
+        print(f"[ERROR] {api_name} did not answer in time.",
+              file=sys.stderr)
+        return {}
+    except get_network_errors():
+        print(f"[ERROR] Cannot reach the {api_name} API "
+              f"({API_BASE_URL}). Is mock_api.py running?",
+              file=sys.stderr)
+        return {}
+    if not isinstance(payload, dict):
+        print(f"[ERROR] {api_name} sent an unexpected JSON answer.",
+              file=sys.stderr)
+        return {}
+    return payload
+
+
+async def query_api_async(session, api_name: str, ip: str) -> dict:
+    """Ask one threat intelligence API about an IP, asynchronously.
+
+    Input: session (aiohttp.ClientSession); api_name (str), e.g.
+           "virustotal"; ip (str), the IP address to look up.
+    Output: the JSON answer as a dict ({} on error).
+    """
+    return await fetch_api(session, build_api_url(api_name, ip))
 
 
 class NmapError(subprocess.CalledProcessError, RuntimeError):
@@ -372,17 +462,37 @@ def scan_open_ports(ip: str) -> list:
         return []
 
 
-def build_dossier(ip: str) -> TargetDossier:
-    """Gather all the intelligence on a target, one source at a time.
+async def collect_api_intel(ip: str) -> dict:
+    """Query the threat intelligence APIs with one aiohttp session.
 
-    The three queries run sequentially: VirusTotal, AbuseIPDB, Nmap.
+    Input: ip (str), the target IP address.
+    Output: {"virustotal": dict, "abuseipdb": dict}, each {} on error.
+    """
+    timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        vt_data = await query_api_async(session, "virustotal", ip)
+        abuse_data = await query_api_async(session, "abuseipdb", ip)
+    return {"virustotal": vt_data, "abuseipdb": abuse_data}
+
+
+def build_dossier(ip: str) -> TargetDossier:
+    """Gather all the intelligence on a target into a TargetDossier.
+
+    The APIs (VirusTotal, AbuseIPDB) are queried with asyncio and
+    aiohttp, then nmap runs. If aiohttp is not installed, the APIs are
+    queried with the synchronous requests client instead.
 
     Input: ip (str), the target IP address.
     Output: a TargetDossier filled with the three results.
     """
     dossier = TargetDossier(ip)
-    dossier.vt_data = query_virustotal(ip)
-    dossier.abuse_data = query_abuseipdb(ip)
+    if aiohttp is not None:
+        api_results = asyncio.run(collect_api_intel(ip))
+        dossier.vt_data = api_results["virustotal"]
+        dossier.abuse_data = api_results["abuseipdb"]
+    else:
+        dossier.vt_data = query_virustotal(ip)
+        dossier.abuse_data = query_abuseipdb(ip)
     dossier.nmap_ports = scan_open_ports(ip)
     return dossier
 
