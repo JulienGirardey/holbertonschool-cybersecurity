@@ -427,6 +427,55 @@ def run_nmap(ip: str) -> str:
     return xml_output
 
 
+def decode_output(raw_output) -> str:
+    """Turn a process output (bytes or str) into text.
+
+    Input: raw_output (bytes, str or None).
+    Output: the text (str); "" for None.
+    """
+    if raw_output is None:
+        return ""
+    if isinstance(raw_output, bytes):
+        return raw_output.decode("utf-8", errors="replace")
+    return raw_output
+
+
+async def run_nmap_async(ip: str) -> str:
+    """Run nmap without blocking the event loop and return its XML.
+
+    Executes "nmap -p 22,80 <ip> -oX -" with
+    asyncio.create_subprocess_exec(): while nmap runs, the event loop
+    keeps running the other coroutines (the API queries).
+
+    Input: ip (str), the IP address or hostname to scan.
+    Output: the raw XML report (str) read from nmap's stdout stream.
+    Raises: NmapError if nmap is missing, times out, or exits with a
+            non-zero return code; ValueError if the target is invalid.
+    """
+    command = build_nmap_command(ip)
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        raise NmapError(COMMAND_NOT_FOUND, command,
+                        stderr="nmap is not installed") from None
+    try:
+        stdout_data, stderr_data = await asyncio.wait_for(
+            process.communicate(), timeout=NMAP_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.wait()
+        raise NmapError(-1, command, stderr="nmap timed out") from None
+    xml_output = decode_output(stdout_data)
+    if process.returncode != 0:
+        raise NmapError(process.returncode, command, output=xml_output,
+                        stderr=decode_output(stderr_data))
+    return xml_output
+
+
 def parse_nmap_xml(xml_data: str) -> list:
     """Extract the open ports from an nmap XML report.
 
@@ -577,6 +626,20 @@ def scan_open_ports(ip: str) -> list:
         return []
 
 
+async def scan_open_ports_async(ip: str) -> list:
+    """Run nmap asynchronously and return the open ports.
+
+    Input: ip (str), the target IP address or hostname.
+    Output: list of open ports (int); an empty list if nmap fails
+            (a user-friendly [ERROR] line is printed).
+    """
+    try:
+        return parse_nmap_xml(await run_nmap_async(ip))
+    except (NmapError, ValueError) as error:
+        print(f"[ERROR] Nmap scan failed: {error}", file=sys.stderr)
+        return []
+
+
 async def gather_intel(ip: str) -> list:
     """Query VirusTotal, Shodan and AbuseIPDB at the same time.
 
@@ -597,22 +660,30 @@ async def gather_intel(ip: str) -> list:
             for result in results]
 
 
+async def gather_all(ip: str) -> TargetDossier:
+    """Run nmap AND the three API queries at the same time.
+
+    Input: ip (str), the target IP address.
+    Output: a TargetDossier filled with all the results; the total
+            time is about the time of the slowest source.
+    """
+    api_results, nmap_ports = await asyncio.gather(
+        gather_intel(ip), scan_open_ports_async(ip))
+    vt_data, shodan_data, abuse_data = api_results
+    return TargetDossier(ip=ip, vt_data=vt_data, abuse_data=abuse_data,
+                         nmap_ports=nmap_ports, shodan_data=shodan_data)
+
+
 def build_dossier(ip: str) -> TargetDossier:
     """Gather all the intelligence on a target into a TargetDossier.
 
-    The three APIs (VirusTotal, Shodan, AbuseIPDB) are queried in
-    parallel with gather_intel(), then nmap runs.
+    Nmap and the three APIs (VirusTotal, Shodan, AbuseIPDB) all run in
+    parallel inside one asyncio event loop (see gather_all()).
 
     Input: ip (str), the target IP address.
     Output: a TargetDossier filled with all the results.
     """
-    dossier = TargetDossier(ip)
-    vt_data, shodan_data, abuse_data = asyncio.run(gather_intel(ip))
-    dossier.vt_data = vt_data
-    dossier.shodan_data = shodan_data
-    dossier.abuse_data = abuse_data
-    dossier.nmap_ports = scan_open_ports(ip)
-    return dossier
+    return asyncio.run(gather_all(ip))
 
 
 def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:

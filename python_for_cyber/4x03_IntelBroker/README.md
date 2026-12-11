@@ -50,6 +50,10 @@ curl http://localhost:5000/virustotal/8.8.8.8
 | Sequential (`await` one after the other) | ~3 s |
 | Parallel (`asyncio.gather`) | ~1 s |
 
+Nmap also runs without blocking: `run_nmap_async(ip)` uses
+`asyncio.create_subprocess_exec()` and reads its stdout stream, and
+`gather_all(ip)` runs Nmap and the 3 APIs together.
+
 If `aiohttp` is missing, a small urllib-based session runs each request
 in a worker thread, so the queries still run in parallel.
 
@@ -65,7 +69,7 @@ Only scan targets you are authorized to scan.
 | File | Role |
 |------|------|
 | `mock_api.py` | Fake Threat Intelligence API on `localhost:5000` |
-| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`, `fetch_api()`, `gather_intel()`) |
+| `intel_broker.py` | Main tool: queries the APIs (`query_virustotal()`, `query_abuseipdb()`, `run_nmap()`, `parse_nmap_xml()`, `TargetDossier`, `fetch_api()`, `gather_intel()`, `run_nmap_async()`) |
 | `requirements.txt` | Dependencies |
 | `.gitignore` | Ignores `venv/` and caches |
 | `README.md` | This documentation |
