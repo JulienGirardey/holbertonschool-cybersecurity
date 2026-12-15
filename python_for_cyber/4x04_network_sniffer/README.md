@@ -40,6 +40,7 @@ like `tail -f`, until you press **Ctrl+C**. Scapy calls the callback
 | `-f`, `--filter` | BPF filter: only matching packets are captured | `-f "tcp port 80"` |
 | `-w`, `--write` | Save the packets to a `.pcap` file (for Wireshark) | `-w output.pcap` |
 | `-v`, `--verbose` | Print the hex dump of each packet (like `tcpdump -X`) | `-v` |
+| `-s`, `--search` | Alert when a payload contains a text (DPI) | `-s "password"` |
 
 ```bash
 $ sudo ./sniffer.py --filter "icmp"          # only ping packets
@@ -94,6 +95,23 @@ Clear-text protocols (HTTP, FTP, Telnet) can be read in the last column.
 In verbose mode the dump is printed for **every** captured packet, even
 when it has no summary line (ARP, IPv6...) or cannot be parsed.
 
+## 🚨 Payload search (Deep Packet Inspection)
+```bash
+$ sudo ./sniffer.py -f "tcp port 80" --search "password"
+[TCP] 192.168.1.5:54430 -> 10.0.0.1:80 | Flags: PA
+[ALERT] Payload Match found!
+```
+1. The processor checks `packet.haslayer(Raw)`: the `Raw` layer holds the
+   application data (HTTP request, FTP command...).
+2. `packet[Raw].load` is **bytes**: it is decoded with
+   `.decode("utf-8", errors="ignore")`, so binary or encrypted data never
+   raises `UnicodeDecodeError`.
+3. If the text is in the payload (case-sensitive), the alert follows
+   the summary line.
+
+⚠️ Only clear-text protocols can be searched (HTTP, FTP, Telnet, SMTP):
+HTTPS / SSH payloads are encrypted, so passwords are not visible there.
+
 ## 🧪 BPF filters (Berkeley Packet Filter)
 The filter runs **in the kernel**, before Python: unwanted packets never
 reach the script, so it stays fast on a busy network.
@@ -140,6 +158,7 @@ For TCP, the line also shows the ports (`sport`, `dport`) and the flags:
 | Ctrl+C | `[INFO] Stopping capture...` (clean exit, code 0) |
 | Invalid BPF filter | `[ERROR] Invalid BPF filter '...': ...` |
 | Unknown interface | `[ERROR] Invalid interface '...': ...` |
+| Payload not valid UTF-8 | Bytes skipped, no crash |
 | `.pcap` file cannot be opened | `[ERROR] Cannot open '...': ...` |
 | Unreadable packet | `[ERROR] Could not read packet: ...` (the capture goes on) |
 

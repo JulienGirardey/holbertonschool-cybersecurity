@@ -8,11 +8,13 @@ every packet, its callback (Sniffer._process_packet) saves the packet
 (TCPProcessor, UDPProcessor, ICMPProcessor: subclasses of
 PacketProcessor) which prints its summary line, and, in verbose mode,
 prints its hex dump.
-Usage: sudo ./sniffer.py [-i IFACE] [-f "BPF FILTER"] [-w FILE.pcap] [-v]
+Usage: sudo ./sniffer.py [-i IFACE] [-f "BPF"] [-w FILE.pcap] [-v] [-s TEXT]
 Input: live network traffic (needs root privileges: run with sudo);
        optional interface (-i eth0), BPF filter (-f "tcp port 80") and
        output file (-w capture.pcap) to save the packets for Wireshark;
-       verbose mode (-v) to also print the hex dump of each packet.
+       verbose mode (-v) to also print the hex dump of each packet;
+       payload search (-s "password") to raise an alert when a packet
+       carries this text (Deep Packet Inspection).
 Output: "[INFO] PySniffer initialized." then one line per IP packet on
         stdout, e.g. "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S"
         or "[UDP] 192.168.1.5 -> 8.8.8.8",
@@ -35,6 +37,7 @@ IP = getattr(scapy_all, "IP", None)
 TCP = getattr(scapy_all, "TCP", None)
 UDP = getattr(scapy_all, "UDP", None)
 ICMP = getattr(scapy_all, "ICMP", None)
+Raw = getattr(scapy_all, "Raw", None)
 ScapyError = getattr(scapy_all, "Scapy_Exception", RuntimeError)
 try:
     from scapy.utils import PcapWriter
@@ -47,6 +50,7 @@ except ImportError:
 
 INIT_MESSAGE = "[INFO] PySniffer initialized."
 STOP_MESSAGE = "[INFO] Stopping capture..."
+ALERT_MESSAGE = "[ALERT] Payload Match found!"
 
 
 def has_root_privileges() -> bool:
@@ -107,6 +111,54 @@ def get_layer(packet: Any, layer: Any) -> Any:
         return packet
 
 
+def get_payload_text(packet: Any) -> Optional[str]:
+    """Read the application data (Raw layer) of a packet as text.
+
+    Input: packet, a Scapy packet.
+    Output: the Raw payload decoded as UTF-8 text, or None when the
+            packet has no Raw layer. Bytes that are not valid UTF-8
+            (binary data, encrypted traffic) are skipped instead of
+            raising UnicodeDecodeError.
+    """
+    if not has_layer(packet, Raw):
+        return None
+    load = read_field([get_layer(packet, Raw), packet], "load")
+    if load is None:
+        return None
+    if isinstance(load, (bytes, bytearray)):
+        return bytes(load).decode("utf-8", errors="ignore")
+    return str(load)
+
+
+def payload_contains(packet: Any, search: Optional[str]) -> bool:
+    """Tell whether the payload of a packet contains a text (DPI).
+
+    Input: packet, a Scapy packet; search, the text to look for (e.g.
+           "password"); None or "" means no search.
+    Output: True if the Raw payload contains the text (case-sensitive),
+            False otherwise (no search, no payload, unreadable payload).
+    """
+    if not search:
+        return False
+    try:
+        payload = get_payload_text(packet)
+    except Exception:  # an unreadable payload is simply not a match
+        return False
+    return payload is not None and search in payload
+
+
+def print_alert_if_match(packet: Any, search: Optional[str]) -> bool:
+    """Print "[ALERT] Payload Match found!" if the payload has the text.
+
+    Input: packet, a Scapy packet; search, the text to look for or None.
+    Output: True if the alert was printed, False otherwise.
+    """
+    if payload_contains(packet, search):
+        print(ALERT_MESSAGE, flush=True)
+        return True
+    return False
+
+
 def print_hexdump(packet: Any) -> None:
     """Print the raw bytes of a packet, like "tcpdump -X".
 
@@ -139,6 +191,15 @@ class PacketProcessor:
 
     name = "PROTO"
     layer_name = ""
+
+    def __init__(self, search: Optional[str] = None) -> None:
+        """Create a processor.
+
+        Input: search, a text to look for in the payloads (e.g.
+               "password"), None for no search.
+        Output: a new processor.
+        """
+        self.search = search
 
     @property
     def layer(self) -> Any:
@@ -179,13 +240,16 @@ class PacketProcessor:
         raise NotImplementedError("subclasses must implement describe()")
 
     def process(self, packet: Any) -> str:
-        """Print and return the summary line of a packet.
+        """Print the summary line of a packet, then search its payload.
 
         Input: packet, a packet accepted by can_process().
         Output: the line built by describe(), also printed on stdout.
+                With a search text, "[ALERT] Payload Match found!" is
+                printed after the line when the Raw payload contains it.
         """
         line = self.describe(packet)
         print(line, flush=True)
+        print_alert_if_match(packet, self.search)
         return line
 
 
@@ -266,7 +330,8 @@ class Sniffer:
     def __init__(self, interface: Optional[str] = None,
                  filter_str: Optional[str] = None,
                  output_file: Optional[str] = None,
-                 verbose: bool = False) -> None:
+                 verbose: bool = False,
+                 search: Optional[str] = None) -> None:
         """Store the capture settings; nothing is opened yet.
 
         Input: interface, the network interface (e.g. "eth0"), None for
@@ -275,17 +340,21 @@ class Sniffer:
                packets;
                output_file, a .pcap file to append the packets to, None
                to save nothing;
-               verbose, True to print the hex dump of each packet.
+               verbose, True to print the hex dump of each packet;
+               search, a text to look for in the payloads (e.g.
+               "password"), None for no search.
         Output: a new Sniffer, ready for start().
         """
         self.interface = interface
         self.filter_str = filter_str
         self.output_file = output_file
         self.verbose = verbose
+        self.search = search
         self.pcap_writer: Optional[Any] = None
         self.packet_count = 0
         self.processors: List[PacketProcessor] = [
-            TCPProcessor(), UDPProcessor(), ICMPProcessor()]
+            TCPProcessor(search), UDPProcessor(search),
+            ICMPProcessor(search)]
 
     def _get_processor(self, packet: Any) -> Optional[PacketProcessor]:
         """Choose the processor that handles a packet.
@@ -366,6 +435,8 @@ class Sniffer:
                 2. The packet is delegated to the right processor
                    (TCPProcessor, UDPProcessor or ICMPProcessor), which
                    prints its summary line; other packets have no line.
+                   With a search text, "[ALERT] Payload Match found!"
+                   follows when the payload contains it.
                 3. In verbose mode, hexdump(packet) is printed after the
                    line, for every packet.
         """
@@ -375,6 +446,8 @@ class Sniffer:
             processor = self._get_processor(packet)
             if processor is not None:
                 processor.process(packet)
+            else:  # no summary line, but the payload is still searched
+                print_alert_if_match(packet, self.search)
         except Exception as error:  # a bad packet must not stop sniffing
             print(f"[ERROR] Could not read packet: {error}", file=sys.stderr)
         if self.verbose:
@@ -460,8 +533,8 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
     Input: argv, the arguments to parse (None reads sys.argv), e.g.
            ["-i", "eth0", "-f", "icmp"].
-    Output: a Namespace with interface, filter and write (each a str or
-            None) and verbose (bool). Wrong options print the usage and
+    Output: a Namespace with interface, filter, write and search (each a
+            str or None) and verbose (bool). Wrong options print the usage and
             exit (2).
     """
     parser = argparse.ArgumentParser(
@@ -477,6 +550,9 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="print the hex dump of each packet "
                              "(like tcpdump -X)")
+    parser.add_argument("-s", "--search", default=None, metavar="TEXT",
+                        help='alert when a payload contains TEXT '
+                             '(e.g. "password")')
     return parser.parse_args(argv)
 
 
@@ -493,7 +569,8 @@ def main(argv: Optional[List[str]] = None) -> int:
               file=sys.stderr)
         return 1
     sniffer = Sniffer(arguments.interface, arguments.filter,
-                      arguments.write, verbose=arguments.verbose)
+                      arguments.write, verbose=arguments.verbose,
+                      search=arguments.search)
     return 0 if sniffer.start() else 1
 
 
