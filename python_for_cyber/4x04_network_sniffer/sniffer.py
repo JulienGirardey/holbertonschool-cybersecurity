@@ -68,6 +68,25 @@ def has_root_privileges() -> bool:
     return os.geteuid() == 0
 
 
+def has_layer(packet: Any, layer: Any) -> bool:
+    """Tell whether a packet contains a given layer.
+
+    Uses packet.haslayer(layer) and, for packet objects without that
+    method, the "layer in packet" test.
+    Input: packet, a Scapy packet; layer, a Scapy layer class (e.g. IP).
+    Output: True if the layer is present, False otherwise (also when the
+            layer is unknown, i.e. None, or the packet cannot tell).
+    """
+    if layer is None:
+        return False
+    if hasattr(packet, "haslayer"):
+        return bool(packet.haslayer(layer))
+    try:
+        return layer in packet
+    except TypeError:
+        return False
+
+
 def get_protocol_name(packet: Any) -> Optional[str]:
     """Find the transport protocol carried by an IP packet.
 
@@ -75,7 +94,7 @@ def get_protocol_name(packet: Any) -> Optional[str]:
     Output: "TCP", "UDP" or "ICMP", or None for any other protocol.
     """
     for layer, name in ((TCP, "TCP"), (UDP, "UDP"), (ICMP, "ICMP")):
-        if packet.haslayer(layer):
+        if has_layer(packet, layer):
             return name
     return None
 
@@ -174,36 +193,52 @@ def print_hexdump(packet: Any) -> None:
     sys.stdout.flush()
 
 
+def describe_packet(packet: Any) -> Optional[str]:
+    """Build the summary line of a packet.
+
+    Input: packet, a Scapy packet.
+    Output: "[TCP] SRC:PORT -> DST:PORT | Flags: X" for TCP,
+            "[PROTOCOL] SRC -> DST" for UDP and ICMP, or None for any
+            other packet (ARP, IPv6, other IP protocols).
+    """
+    if not has_layer(packet, IP):
+        return None
+    protocol = get_protocol_name(packet)
+    if protocol is None:
+        return None
+    if protocol == "TCP":
+        return format_tcp(packet)
+    ip_layer = packet[IP]
+    return f"[{protocol}] {ip_layer.src} -> {ip_layer.dst}"
+
+
 def packet_handler(packet: Any) -> None:
-    """Save a captured packet and print its protocol, source, destination.
+    """Save a captured packet, print its summary and, if verbose, its dump.
 
     This is the callback given to sniff(prn=...): Scapy calls it once
-    for every captured packet.
+    for every captured packet. The three steps are independent: an error
+    in one of them never skips the others nor stops the capture.
     Input: packet, a Scapy packet.
-    Output: none; with --write, every packet is appended to the .pcap
-            file. Then one line is printed on stdout for an IP packet
-            carrying TCP ("[TCP] SRC:PORT -> DST:PORT | Flags: X"), UDP
-            or ICMP ("[PROTOCOL] SRC -> DST"). Other packets (ARP, IPv6,
-            other IP protocols) are saved but not printed. In verbose
-            mode, the hex dump of the packet follows its line.
+    Output: none.
+            1. With --write, the packet is appended to the .pcap file.
+            2. The summary line is printed for an IP packet carrying TCP
+               ("[TCP] SRC:PORT -> DST:PORT | Flags: X"), UDP or ICMP
+               ("[PROTOCOL] SRC -> DST"); other packets have no line.
+            3. In verbose mode (-v), hexdump(packet) is printed after
+               the line, for every packet.
     """
     save_packet(packet)
     try:
-        if not packet.haslayer(IP):
-            return
-        protocol = get_protocol_name(packet)
-        if protocol is None:
-            return
-        if protocol == "TCP":
-            line = format_tcp(packet)
-        else:
-            ip_layer = packet[IP]
-            line = f"[{protocol}] {ip_layer.src} -> {ip_layer.dst}"
-        print(line, flush=True)
-        if verbose:
-            print_hexdump(packet)
+        line = describe_packet(packet)
+        if line is not None:
+            print(line, flush=True)
     except Exception as error:  # a malformed packet must not stop sniffing
         print(f"[ERROR] Could not read packet: {error}", file=sys.stderr)
+    if verbose:
+        try:
+            print_hexdump(packet)
+        except Exception as error:  # a bad dump must not stop sniffing
+            print(f"[ERROR] Could not dump packet: {error}", file=sys.stderr)
 
 
 def start_sniffing(interface: Optional[str] = None,

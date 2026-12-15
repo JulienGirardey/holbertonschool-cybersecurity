@@ -91,6 +91,9 @@ With `-v`, each line is followed by `hexdump(packet)`: the raw bytes, like
 
 Clear-text protocols (HTTP, FTP, Telnet) can be read in the last column.
 
+In verbose mode the dump is printed for **every** captured packet, even
+when it has no summary line (ARP, IPv6...) or cannot be parsed.
+
 ## 🧪 BPF filters (Berkeley Packet Filter)
 The filter runs **in the kernel**, before Python: unwanted packets never
 reach the script, so it stays fast on a busy network.
