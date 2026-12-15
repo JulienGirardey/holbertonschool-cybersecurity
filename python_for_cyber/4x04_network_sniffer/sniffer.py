@@ -18,9 +18,16 @@ import sys
 from typing import Any, Optional
 
 try:
-    from scapy.all import ICMP, IP, TCP, UDP, sniff
+    import scapy.all as scapy_all
 except ImportError:
-    ICMP = IP = TCP = UDP = sniff = None
+    scapy_all = None
+
+# Each name is read on its own: a missing layer does not hide sniff().
+sniff = getattr(scapy_all, "sniff", None)
+IP = getattr(scapy_all, "IP", None)
+TCP = getattr(scapy_all, "TCP", None)
+UDP = getattr(scapy_all, "UDP", None)
+ICMP = getattr(scapy_all, "ICMP", None)
 
 INIT_MESSAGE = "[INFO] PySniffer initialized."
 STOP_MESSAGE = "[INFO] Stopping capture..."
