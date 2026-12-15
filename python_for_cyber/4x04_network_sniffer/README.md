@@ -152,13 +152,14 @@ Sniffer(interface, filter_str, output_file, verbose=False)
 ├── start()                 open .pcap → sniff(...) → close .pcap (finally)
 │   └── _run_capture()      sniff(iface, filter, prn=self._process_packet)
 │                           + readable errors, "[INFO] Stopping capture..."
-├── _process_packet(pkt)    callback: save → summary line → hex dump
+├── _process_packet(pkt)    callback: save → processor.process() → hex dump
+├── _get_processor(pkt)    first processor whose can_process() is True
 ├── _open_writer()          PcapWriter(output_file, append=True, sync=False)
 ├── _save_packet(pkt)       writer.write(pkt)
 └── _close_writer()         writer.close() → "[INFO] Packets saved to ..."
 
-Pure helpers (no state): has_layer(), get_protocol_name(), format_tcp(),
-describe_packet(), print_hexdump()
+Sniffer.processors = [TCPProcessor(), UDPProcessor(), ICMPProcessor()]
+Pure helpers (no state): has_layer(), print_hexdump()
 main(): parse_arguments() → root check → Sniffer(...).start()
 ```
 ```python
@@ -171,6 +172,27 @@ sniffer.start()   # runs until Ctrl+C
 two captures can run with different settings, and each part (capture,
 display, saving) can be tested alone. Methods starting with `_` are
 internal: only `start()` is meant to be called from outside.
+
+## 🎭 Protocol processors (polymorphism)
+Instead of an `if protocol == "TCP" ... elif ...` block, each protocol
+has its own class. They all share the same interface:
+
+```
+                 PacketProcessor  (base class)
+                 ├── can_process(packet) → bool
+                 ├── process(packet)     → prints + returns the line
+                 └── describe(packet)    → NotImplementedError
+                 /        |          \
+      TCPProcessor   UDPProcessor   ICMPProcessor
+      ports + flags  addresses      addresses
+```
+```python
+processor = sniffer._get_processor(packet)   # TCP, UDP or ICMP processor
+processor.process(packet)                    # same call for every protocol
+```
+The `Sniffer` does not know which protocol it handles: it delegates.
+To support a new protocol (e.g. DNS), write a new subclass and add it
+to `Sniffer.processors`: no other code changes (**Open/Closed principle**).
 
 ## ⚖️ Legal
 Only sniff networks you own or are authorized to monitor.

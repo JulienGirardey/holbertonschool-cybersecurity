@@ -4,8 +4,10 @@
 Entry point of the tool. The Sniffer class captures packets with
 Scapy's sniff(), without stopping, until the user presses Ctrl+C. For
 every packet, its callback (Sniffer._process_packet) saves the packet
-(optional .pcap file), prints a summary line built from its layers
-(TCP, UDP or ICMP) and, in verbose mode, its hex dump.
+(optional .pcap file), hands it to the matching protocol processor
+(TCPProcessor, UDPProcessor, ICMPProcessor: subclasses of
+PacketProcessor) which prints its summary line, and, in verbose mode,
+prints its hex dump.
 Usage: sudo ./sniffer.py [-i IFACE] [-f "BPF FILTER"] [-w FILE.pcap] [-v]
 Input: live network traffic (needs root privileges: run with sudo);
        optional interface (-i eth0), BPF filter (-f "tcp port 80") and
@@ -20,7 +22,7 @@ Output: "[INFO] PySniffer initialized." then one line per IP packet on
 import argparse
 import os
 import sys
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 
 try:
     import scapy.all as scapy_all
@@ -79,33 +81,6 @@ def has_layer(packet: Any, layer: Any) -> bool:
         return False
 
 
-def get_protocol_name(packet: Any) -> Optional[str]:
-    """Find the transport protocol carried by an IP packet.
-
-    Input: packet, a Scapy packet that has an IP layer.
-    Output: "TCP", "UDP" or "ICMP", or None for any other protocol.
-    """
-    for layer, name in ((TCP, "TCP"), (UDP, "UDP"), (ICMP, "ICMP")):
-        if has_layer(packet, layer):
-            return name
-    return None
-
-
-def format_tcp(packet: Any) -> str:
-    """Describe a TCP packet with its ports and flags.
-
-    Input: packet, a Scapy packet that has IP and TCP layers.
-    Output: a line such as
-            "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S".
-            Flags are Scapy's letters: S (SYN), A (ACK), F (FIN),
-            R (RST), P (PSH), U (URG), e.g. "SA" for SYN-ACK.
-    """
-    ip_layer = packet[IP]
-    tcp_layer = packet[TCP]
-    return (f"[TCP] {ip_layer.src}:{tcp_layer.sport} -> "
-            f"{ip_layer.dst}:{tcp_layer.dport} | Flags: {tcp_layer.flags}")
-
-
 def print_hexdump(packet: Any) -> None:
     """Print the raw bytes of a packet, like "tcpdump -X".
 
@@ -126,23 +101,118 @@ def print_hexdump(packet: Any) -> None:
     sys.stdout.flush()
 
 
-def describe_packet(packet: Any) -> Optional[str]:
-    """Build the summary line of a packet.
+class PacketProcessor:
+    """Base class of the protocol processors (Strategy pattern).
 
-    Input: packet, a Scapy packet.
-    Output: "[TCP] SRC:PORT -> DST:PORT | Flags: X" for TCP,
-            "[PROTOCOL] SRC -> DST" for UDP and ICMP, or None for any
-            other packet (ARP, IPv6, other IP protocols).
+    Each subclass handles ONE protocol: it says which Scapy layer it
+    recognizes (layer_name) and how to describe a packet of that
+    protocol (process). The Sniffer only calls can_process() and
+    process(): it never needs to know which protocol it holds, so adding
+    a protocol means adding a subclass, not editing an if/else block.
     """
-    if not has_layer(packet, IP):
-        return None
-    protocol = get_protocol_name(packet)
-    if protocol is None:
-        return None
-    if protocol == "TCP":
-        return format_tcp(packet)
-    ip_layer = packet[IP]
-    return f"[{protocol}] {ip_layer.src} -> {ip_layer.dst}"
+
+    name = "PROTO"
+    layer_name = ""
+
+    @property
+    def layer(self) -> Any:
+        """The Scapy layer class of this protocol (e.g. scapy's TCP).
+
+        Input: none.
+        Output: the layer class read from the module (None if unknown).
+        """
+        return globals().get(self.layer_name)
+
+    def can_process(self, packet: Any) -> bool:
+        """Tell whether this processor handles a packet.
+
+        Input: packet, a Scapy packet.
+        Output: True if the packet has an IP layer and this protocol's
+                layer, False otherwise.
+        """
+        return has_layer(packet, IP) and has_layer(packet, self.layer)
+
+    def addresses(self, packet: Any) -> Tuple[str, str]:
+        """Read the source and destination IP addresses of a packet.
+
+        Input: packet, a Scapy packet with an IP layer.
+        Output: (source IP, destination IP), e.g. ("192.168.1.5",
+                "8.8.8.8").
+        """
+        ip_layer = packet[IP]
+        return ip_layer.src, ip_layer.dst
+
+    def describe(self, packet: Any) -> str:
+        """Build the summary line of a packet (done by each subclass).
+
+        Input: packet, a packet accepted by can_process().
+        Output: the line to print.
+        Raises NotImplementedError in the base class.
+        """
+        raise NotImplementedError("subclasses must implement describe()")
+
+    def process(self, packet: Any) -> str:
+        """Print and return the summary line of a packet.
+
+        Input: packet, a packet accepted by can_process().
+        Output: the line built by describe(), also printed on stdout.
+        """
+        line = self.describe(packet)
+        print(line, flush=True)
+        return line
+
+
+class TCPProcessor(PacketProcessor):
+    """Processor for TCP packets: addresses, ports and flags."""
+
+    name = "TCP"
+    layer_name = "TCP"
+
+    def describe(self, packet: Any) -> str:
+        """Describe a TCP packet with its ports and flags.
+
+        Input: packet, a Scapy packet with IP and TCP layers.
+        Output: e.g. "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S".
+                Flags are Scapy's letters: S (SYN), A (ACK), F (FIN),
+                R (RST), P (PSH), U (URG), e.g. "SA" for SYN-ACK.
+        """
+        source, destination = self.addresses(packet)
+        tcp_layer = packet[self.layer]
+        return (f"[{self.name}] {source}:{tcp_layer.sport} -> "
+                f"{destination}:{tcp_layer.dport} | "
+                f"Flags: {tcp_layer.flags}")
+
+
+class UDPProcessor(PacketProcessor):
+    """Processor for UDP packets (DNS, NTP, DHCP...)."""
+
+    name = "UDP"
+    layer_name = "UDP"
+
+    def describe(self, packet: Any) -> str:
+        """Describe a UDP packet with its addresses.
+
+        Input: packet, a Scapy packet with IP and UDP layers.
+        Output: e.g. "[UDP] 192.168.1.5 -> 8.8.8.8".
+        """
+        source, destination = self.addresses(packet)
+        return f"[{self.name}] {source} -> {destination}"
+
+
+class ICMPProcessor(PacketProcessor):
+    """Processor for ICMP packets (ping, errors)."""
+
+    name = "ICMP"
+    layer_name = "ICMP"
+
+    def describe(self, packet: Any) -> str:
+        """Describe an ICMP packet with its addresses.
+
+        Input: packet, a Scapy packet with IP and ICMP layers.
+        Output: e.g. "[ICMP] 192.168.1.5 -> 1.1.1.1".
+        """
+        source, destination = self.addresses(packet)
+        return f"[{self.name}] {source} -> {destination}"
 
 
 class Sniffer:
@@ -177,6 +247,20 @@ class Sniffer:
         self.verbose = verbose
         self.pcap_writer: Optional[Any] = None
         self.packet_count = 0
+        self.processors: List[PacketProcessor] = [
+            TCPProcessor(), UDPProcessor(), ICMPProcessor()]
+
+    def _get_processor(self, packet: Any) -> Optional[PacketProcessor]:
+        """Choose the processor that handles a packet.
+
+        Input: packet, a Scapy packet.
+        Output: the first processor whose can_process() accepts the
+                packet, or None (ARP, IPv6, other IP protocols).
+        """
+        for processor in self.processors:
+            if processor.can_process(packet):
+                return processor
+        return None
 
     def start(self) -> bool:
         """Capture packets forever, until Ctrl+C.
@@ -242,19 +326,18 @@ class Sniffer:
         Input: packet, a Scapy packet.
         Output: none.
                 1. With an output file, the packet is appended to it.
-                2. The summary line is printed for an IP packet carrying
-                   TCP ("[TCP] SRC:PORT -> DST:PORT | Flags: X"), UDP or
-                   ICMP ("[PROTOCOL] SRC -> DST"); other packets have no
-                   line.
+                2. The packet is delegated to the right processor
+                   (TCPProcessor, UDPProcessor or ICMPProcessor), which
+                   prints its summary line; other packets have no line.
                 3. In verbose mode, hexdump(packet) is printed after the
                    line, for every packet.
         """
         self.packet_count += 1
         self._save_packet(packet)
         try:
-            line = describe_packet(packet)
-            if line is not None:
-                print(line, flush=True)
+            processor = self._get_processor(packet)
+            if processor is not None:
+                processor.process(packet)
         except Exception as error:  # a bad packet must not stop sniffing
             print(f"[ERROR] Could not read packet: {error}", file=sys.stderr)
         if self.verbose:
