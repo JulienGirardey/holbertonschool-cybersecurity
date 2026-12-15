@@ -18,13 +18,15 @@ Input: live network traffic (needs root privileges: run with sudo);
 Output: "[INFO] PySniffer initialized." then one line per IP packet on
         stdout, e.g. "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S"
         or "[UDP] 192.168.1.5 -> 8.8.8.8",
-        and "[INFO] Stopping capture..." when the user presses Ctrl+C,
+        and, when the user presses Ctrl+C, "[INFO] Stopping capture..."
+        followed by a table of packets per protocol (TCP, UDP, ICMP,
+        Other),
         or an [ERROR] message on stderr if something goes wrong.
 """
 import argparse
 import os
 import sys
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     import scapy.all as scapy_all
@@ -352,6 +354,10 @@ class Sniffer:
         self.search = search
         self.pcap_writer: Optional[Any] = None
         self.packet_count = 0
+        # Packets seen per protocol; "Other" = ARP, IPv6, other IP
+        # protocols and packets that cannot be read.
+        self.stats: Dict[str, int] = {"TCP": 0, "UDP": 0, "ICMP": 0,
+                                      "Other": 0}
         self.processors: List[PacketProcessor] = [
             TCPProcessor(search), UDPProcessor(search),
             ICMPProcessor(search)]
@@ -421,7 +427,48 @@ class Sniffer:
             print(f"[ERROR] Capture failed: {error}", file=sys.stderr)
             return False
         print(STOP_MESSAGE, flush=True)
+        self.print_stats()
         return True
+
+    def _count_packet(self, protocol: Optional[str]) -> None:
+        """Add one packet to the statistics.
+
+        Input: protocol, the processor name ("TCP", "UDP", "ICMP"), or
+               None for a packet that no processor handles.
+        Output: none; self.stats[protocol] (or self.stats["Other"]) is
+                increased by 1.
+        """
+        key = protocol if protocol in self.stats else "Other"
+        self.stats[key] += 1
+
+    def format_stats(self) -> str:
+        """Build the statistics table shown when the capture stops.
+
+        Input: none (uses self.stats).
+        Output: a table such as
+                "[INFO] Capture statistics:
+                 Protocol | Packets
+                 ---------+--------
+                 TCP      |     100
+                 ...
+                 Total    |     150"
+        """
+        rows = ["[INFO] Capture statistics:",
+                f"{'Protocol':<8} | {'Packets':>7}",
+                f"{'-' * 8}-+-{'-' * 7}"]
+        for protocol, count in self.stats.items():
+            rows.append(f"{protocol:<8} | {count:>7}")
+        rows.append(f"{'-' * 8}-+-{'-' * 7}")
+        rows.append(f"{'Total':<8} | {sum(self.stats.values()):>7}")
+        return "\n".join(rows)
+
+    def print_stats(self) -> None:
+        """Print the statistics table on stdout.
+
+        Input: none.
+        Output: none; prints format_stats().
+        """
+        print(self.format_stats(), flush=True)
 
     def _process_packet(self, packet: Any) -> None:
         """Handle one captured packet: save it, describe it, dump it.
@@ -431,6 +478,7 @@ class Sniffer:
         one of them never skips the others nor stops the capture.
         Input: packet, a Scapy packet.
         Output: none.
+                0. The packet is counted in self.stats by protocol.
                 1. With an output file, the packet is appended to it.
                 2. The packet is delegated to the right processor
                    (TCPProcessor, UDPProcessor or ICMPProcessor), which
@@ -444,6 +492,10 @@ class Sniffer:
         self._save_packet(packet)
         try:
             processor = self._get_processor(packet)
+        except Exception:  # unreadable packet: counted as "Other"
+            processor = None
+        self._count_packet(processor.name if processor else None)
+        try:
             if processor is not None:
                 processor.process(packet)
             else:  # no summary line, but the payload is still searched

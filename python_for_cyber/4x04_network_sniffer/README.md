@@ -28,6 +28,8 @@ $ sudo venv/bin/python sniffer.py
 [ICMP] 192.168.1.5 -> 1.1.1.1
 ...
 ^C[INFO] Stopping capture...
+[INFO] Capture statistics:
+...
 ```
 `sniff(prn=packet_handler)` has no `count`: it captures packets forever,
 like `tail -f`, until you press **Ctrl+C**. Scapy calls the callback
@@ -111,6 +113,23 @@ $ sudo ./sniffer.py -f "tcp port 80" --search "password"
 
 ⚠️ Only clear-text protocols can be searched (HTTP, FTP, Telnet, SMTP):
 HTTPS / SSH payloads are encrypted, so passwords are not visible there.
+
+## 📊 Statistics
+The `Sniffer` keeps a dictionary `stats = {"TCP": 0, "UDP": 0, "ICMP": 0,
+"Other": 0}`. The callback adds 1 for every packet (`Other` = ARP, IPv6,
+other IP protocols, unreadable packets). When you press Ctrl+C:
+```
+[INFO] Stopping capture...
+[INFO] Capture statistics:
+Protocol | Packets
+---------+--------
+TCP      |     100
+UDP      |      50
+ICMP     |       3
+Other    |       7
+---------+--------
+Total    |     160
+```
 
 ## 🧪 BPF filters (Berkeley Packet Filter)
 The filter runs **in the kernel**, before Python: unwanted packets never
