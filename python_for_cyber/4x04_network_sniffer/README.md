@@ -259,6 +259,32 @@ The `Sniffer` does not know which protocol it handles: it delegates.
 To support a new protocol (e.g. DNS), write a new subclass and add it
 to `Sniffer.processors`: no other code changes (**Open/Closed principle**).
 
+## 🧪 Unit tests
+`tests.py` checks the parsing logic **without network** (no live traffic,
+no root): packets are built by hand with Scapy and mocks replace
+`sniff()`, `hexdump()` and the console.
+```bash
+$ venv/bin/python tests.py          # or: python3 -m unittest -v tests
+......................
+Ran 22 tests in 0.026s
+
+OK
+```
+```python
+packet = IP(src="1.1.1.1") / TCP(dport=80)        # fake packet
+line = TCPProcessor().describe(packet)
+assert line.startswith("[TCP] 1.1.1.1:") and ":80 |" in line
+```
+| Test class | What it checks |
+|------------|----------------|
+| `TestTCPProcessor` | Source / destination IP, ports, flags, `process()` output |
+| `TestOtherProcessors` | UDP and ICMP lines, abstract base class, non-IP packets |
+| `TestPayloadSearch` | `[ALERT]` on a match, no alert otherwise, binary payloads |
+| `TestSniffer` | Delegation, `sniff()` options, stats, queue order, hexdump, `.pcap`, errors |
+| `TestArguments` | `-i`, `-f`, `-w`, `-v`, `-s` |
+
+Without Scapy, the tests that need it are skipped instead of failing.
+
 ## ⚖️ Legal
 Only sniff networks you own or are authorized to monitor.
 
@@ -266,6 +292,7 @@ Only sniff networks you own or are authorized to monitor.
 | File | Role |
 |------|------|
 | `sniffer.py` | Entry point: the `Sniffer` class (capture, display, `.pcap`) and the CLI |
+| `tests.py` | Unit tests (`unittest` + mocks, no network) |
 | `requirements.txt` | Dependencies (`scapy`) |
 | `.gitignore` | Ignores `venv/`, Python caches and `.pcap` captures |
 | `README.md` | This documentation |
