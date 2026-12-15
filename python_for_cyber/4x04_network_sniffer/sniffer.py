@@ -3,7 +3,8 @@
 
 Entry point of the tool. The Sniffer class captures packets with
 Scapy's sniff(), without stopping, until the user presses Ctrl+C. For
-every packet, its callback (Sniffer._process_packet) saves the packet
+every packet, its callback (Sniffer._process_packet) only puts the
+packet in a Queue; a second thread takes it out and saves the packet
 (optional .pcap file), hands it to the matching protocol processor
 (TCPProcessor, UDPProcessor, ICMPProcessor: subclasses of
 PacketProcessor) which prints its summary line, and, in verbose mode,
@@ -25,7 +26,9 @@ Output: "[INFO] PySniffer initialized." then one line per IP packet on
 """
 import argparse
 import os
+import queue
 import sys
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -52,6 +55,8 @@ except ImportError:
 
 INIT_MESSAGE = "[INFO] PySniffer initialized."
 STOP_MESSAGE = "[INFO] Stopping capture..."
+# Put in the queue to tell the processor thread that the capture is over.
+STOP_SIGNAL = None
 ALERT_MESSAGE = "[ALERT] Payload Match found!"
 
 
@@ -358,6 +363,10 @@ class Sniffer:
         # protocols and packets that cannot be read.
         self.stats: Dict[str, int] = {"TCP": 0, "UDP": 0, "ICMP": 0,
                                       "Other": 0}
+        # Producer / consumer: the sniffer thread puts packets in the
+        # queue, the processor thread gets them, parses and prints them.
+        self.queue: "queue.Queue[Any]" = queue.Queue()
+        self.worker: Optional[threading.Thread] = None
         self.processors: List[PacketProcessor] = [
             TCPProcessor(search), UDPProcessor(search),
             ICMPProcessor(search)]
@@ -375,14 +384,19 @@ class Sniffer:
         return None
 
     def start(self) -> bool:
-        """Capture packets forever, until Ctrl+C.
+        """Capture packets forever, until Ctrl+C, with two threads.
 
-        Opens the .pcap file once (if output_file is set), runs
-        sniff(iface=..., filter=..., prn=self._process_packet) and always
-        closes the file at the end (finally), even after Ctrl+C or an
-        error. Ctrl+C raises KeyboardInterrupt; Scapy may also catch it
-        itself and simply return: in both cases the capture ends with
-        "[INFO] Stopping capture...".
+        Thread 1 (this one, the sniffer) runs
+        sniff(iface=..., filter=..., prn=self._process_packet): the
+        callback only puts each packet in self.queue, which is fast, so
+        no packet is dropped while the console is busy.
+        Thread 2 (the processor, see _process_queue) gets the packets from
+        the queue and does the slow work: save, parse, print.
+        At the end the processor thread empties the queue before
+        "[INFO] Stopping capture..." and the statistics are printed, and
+        the .pcap file is always closed (finally), even after Ctrl+C or
+        an error. Ctrl+C raises KeyboardInterrupt; Scapy may also catch it
+        itself and simply return: both end the capture cleanly.
         Input: none (uses the settings given to __init__).
         Output: True if the capture ran and was stopped (Ctrl+C), False if
                 it failed (Scapy missing, no permission, unknown
@@ -395,10 +409,68 @@ class Sniffer:
             return False
         if self.output_file and not self._open_writer():
             return False
+        success = False
+        self._start_worker()
         try:
-            return self._run_capture()
+            success = self._run_capture()
         finally:
+            self._stop_worker()
+            if success:
+                print(STOP_MESSAGE, flush=True)
+                self.print_stats()
             self._close_writer()
+        return success
+
+    def _start_worker(self) -> None:
+        """Start the processor thread (thread 2).
+
+        Input: none.
+        Output: none; self.worker runs _process_queue() in the background.
+                It is a daemon thread: it can never keep the program
+                alive by itself.
+        """
+        self.queue = queue.Queue()
+        self.worker = threading.Thread(target=self._process_queue,
+                                       name="PacketProcessor", daemon=True)
+        self.worker.start()
+
+    def _stop_worker(self) -> None:
+        """Stop the processor thread once every queued packet is handled.
+
+        Puts STOP_SIGNAL at the end of the queue, then waits for the
+        thread: the packets already captured are still printed, in order.
+        Input: none.
+        Output: none; self.worker is set back to None. A second Ctrl+C
+                while waiting stops the wait.
+        """
+        if self.worker is None:
+            return
+        self.queue.put(STOP_SIGNAL)
+        try:
+            self.worker.join()
+        except KeyboardInterrupt:
+            pass
+        self.worker = None
+
+    def _process_queue(self) -> None:
+        """Processor thread loop: handle the packets of the queue.
+
+        Input: none (reads self.queue).
+        Output: none; each packet goes to _handle_packet(), in capture
+                order. The loop ends on STOP_SIGNAL. An error on one
+                packet never stops the thread.
+        """
+        while True:
+            packet = self.queue.get()
+            try:
+                if packet is STOP_SIGNAL:
+                    return
+                self._handle_packet(packet)
+            except Exception as error:  # keep the thread alive
+                print(f"[ERROR] Could not process packet: {error}",
+                      file=sys.stderr)
+            finally:
+                self.queue.task_done()
 
     def _run_capture(self) -> bool:
         """Run sniff() and turn its errors into readable messages.
@@ -426,8 +498,6 @@ class Sniffer:
         except (OSError, RuntimeError) as error:
             print(f"[ERROR] Capture failed: {error}", file=sys.stderr)
             return False
-        print(STOP_MESSAGE, flush=True)
-        self.print_stats()
         return True
 
     def _count_packet(self, protocol: Optional[str]) -> None:
@@ -471,11 +541,27 @@ class Sniffer:
         print(self.format_stats(), flush=True)
 
     def _process_packet(self, packet: Any) -> None:
-        """Handle one captured packet: save it, describe it, dump it.
+        """Sniffer callback: hand a captured packet to the processor.
 
         This is the callback given to sniff(prn=...): Scapy calls it once
-        for every packet. The three steps are independent: an error in
-        one of them never skips the others nor stops the capture.
+        for every packet. While the processor thread runs (during
+        start()), the packet is only put in self.queue: a fast call, so
+        the capture never waits for the console. Called outside start()
+        (no processor thread), the packet is handled at once.
+        Input: packet, a Scapy packet.
+        Output: none; see _handle_packet() for what is printed.
+        """
+        if self.worker is not None:
+            self.queue.put(packet)
+        else:
+            self._handle_packet(packet)
+
+    def _handle_packet(self, packet: Any) -> None:
+        """Handle one captured packet: save it, describe it, dump it.
+
+        Runs in the processor thread (or directly, see _process_packet).
+        The steps are independent: an error in one of them never skips
+        the others nor stops the capture.
         Input: packet, a Scapy packet.
         Output: none.
                 0. The packet is counted in self.stats by protocol.
