@@ -38,12 +38,39 @@ like `tail -f`, until you press **Ctrl+C**. Scapy calls the callback
 |--------|------|---------|
 | `-i`, `--interface` | Interface to sniff on (default: Scapy's default one) | `-i eth0` |
 | `-f`, `--filter` | BPF filter: only matching packets are captured | `-f "tcp port 80"` |
+| `-w`, `--write` | Save the packets to a `.pcap` file (for Wireshark) | `-w output.pcap` |
 
 ```bash
 $ sudo ./sniffer.py --filter "icmp"          # only ping packets
 $ sudo ./sniffer.py -i eth0 -f "tcp port 80"  # only HTTP on eth0
 ```
 Both values are passed to `sniff(iface=..., filter=..., prn=packet_handler)`.
+
+## 💾 Saving to a .pcap file
+```bash
+$ sudo ./sniffer.py -f "tcp port 80" --write output.pcap
+...
+[INFO] Stopping capture...
+[INFO] Packets saved to output.pcap
+$ wireshark output.pcap
+```
+`sniff()` cannot append to a file by itself, so the callback does it:
+`packet_handler` calls `save_packet()`, which uses a global
+`scapy.utils.PcapWriter`.
+
+**Why not `wrpcap(file, packet, append=True)` in the callback?**
+It opens and closes the file for **every** packet: slow on a busy
+network. The better way:
+
+| ❌ Slow | ✅ PySniffer |
+|---------|-------------|
+| Open + write + close the file for each packet | Open the file **once** before `sniff()` |
+| One disk write per packet | Buffered writes (`sync=False`), flushed at the end |
+| | Closed in a `finally` block: saved even after Ctrl+C or an error |
+
+The file is opened in **append** mode: a new capture is added to the end
+of an existing `.pcap` file. Every captured packet is saved, even the
+ones that are not printed (ARP, IPv6...).
 
 ## 🧪 BPF filters (Berkeley Packet Filter)
 The filter runs **in the kernel**, before Python: unwanted packets never
@@ -91,6 +118,7 @@ For TCP, the line also shows the ports (`sport`, `dport`) and the flags:
 | Ctrl+C | `[INFO] Stopping capture...` (clean exit, code 0) |
 | Invalid BPF filter | `[ERROR] Invalid BPF filter '...': ...` |
 | Unknown interface | `[ERROR] Invalid interface '...': ...` |
+| `.pcap` file cannot be opened | `[ERROR] Cannot open '...': ...` |
 | Unreadable packet | `[ERROR] Could not read packet: ...` (the capture goes on) |
 
 ## ⚖️ Legal

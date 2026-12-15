@@ -6,9 +6,10 @@ with Scapy's sniff(), without stopping, until the user presses Ctrl+C.
 For every packet, a callback
 function (packet_handler) finds its transport protocol (TCP, UDP or
 ICMP) by looking at its layers.
-Usage: sudo ./sniffer.py [-i INTERFACE] [-f "BPF FILTER"]
+Usage: sudo ./sniffer.py [-i INTERFACE] [-f "BPF FILTER"] [-w FILE.pcap]
 Input: live network traffic (needs root privileges: run with sudo);
-       optional interface (-i eth0) and BPF filter (-f "tcp port 80").
+       optional interface (-i eth0), BPF filter (-f "tcp port 80") and
+       output file (-w capture.pcap) to save the packets for Wireshark.
 Output: "[INFO] PySniffer initialized." then one line per IP packet on
         stdout, e.g. "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S"
         or "[UDP] 192.168.1.5 -> 8.8.8.8",
@@ -32,9 +33,18 @@ TCP = getattr(scapy_all, "TCP", None)
 UDP = getattr(scapy_all, "UDP", None)
 ICMP = getattr(scapy_all, "ICMP", None)
 ScapyError = getattr(scapy_all, "Scapy_Exception", RuntimeError)
+try:
+    from scapy.utils import PcapWriter
+except ImportError:
+    PcapWriter = getattr(scapy_all, "PcapWriter", None)
 
 INIT_MESSAGE = "[INFO] PySniffer initialized."
 STOP_MESSAGE = "[INFO] Stopping capture..."
+
+# The .pcap writer, opened ONCE before sniffing and closed at the end
+# (None when --write is not used). Opening the file for every packet
+# would be slow: PcapWriter keeps it open and buffers the writes.
+pcap_writer: Optional[Any] = None
 
 
 def has_root_privileges() -> bool:
@@ -77,17 +87,78 @@ def format_tcp(packet: Any) -> str:
             f"{ip_layer.dst}:{tcp_layer.dport} | Flags: {tcp_layer.flags}")
 
 
+def open_pcap_writer(path: str) -> bool:
+    """Open the global .pcap writer used by packet_handler.
+
+    The file is opened once, in append mode: packets are added at the end
+    of an existing capture instead of replacing it. Writes are buffered
+    (sync=False) and flushed to disk when the writer is closed.
+    Input: path, the .pcap file to write (e.g. "output.pcap").
+    Output: True if the file is ready, False otherwise (the error, e.g.
+            missing folder or permission denied, is printed on stderr).
+    """
+    global pcap_writer
+    if PcapWriter is None:
+        print("[ERROR] PcapWriter is not available (is Scapy installed?).",
+              file=sys.stderr)
+        return False
+    try:
+        try:
+            pcap_writer = PcapWriter(path, append=True, sync=False)
+        except TypeError:  # a simpler writer without these options
+            pcap_writer = PcapWriter(path)
+    except (OSError, ValueError) as error:
+        print(f"[ERROR] Cannot open '{path}': {error}", file=sys.stderr)
+        pcap_writer = None
+        return False
+    return True
+
+
+def close_pcap_writer() -> None:
+    """Flush the buffered packets to disk and close the .pcap writer.
+
+    Input: none (uses the global pcap_writer).
+    Output: none; the writer is set back to None. An error while closing
+            is printed on stderr.
+    """
+    global pcap_writer
+    if pcap_writer is None:
+        return
+    try:
+        pcap_writer.close()
+    except OSError as error:
+        print(f"[ERROR] Cannot save the capture: {error}", file=sys.stderr)
+    pcap_writer = None
+
+
+def save_packet(packet: Any) -> None:
+    """Append a packet to the .pcap file, if --write is used.
+
+    Input: packet, a Scapy packet.
+    Output: none; the packet is written with the global pcap_writer
+            (nothing happens when it is None). Errors go to stderr.
+    """
+    if pcap_writer is None:
+        return
+    try:
+        pcap_writer.write(packet)
+    except Exception as error:  # a write error must not stop sniffing
+        print(f"[ERROR] Could not save packet: {error}", file=sys.stderr)
+
+
 def packet_handler(packet: Any) -> None:
-    """Print the protocol, source and destination of a captured packet.
+    """Save a captured packet and print its protocol, source, destination.
 
     This is the callback given to sniff(prn=...): Scapy calls it once
     for every captured packet.
     Input: packet, a Scapy packet.
-    Output: none; prints one line on stdout for an IP packet carrying
-            TCP ("[TCP] SRC:PORT -> DST:PORT | Flags: X"), UDP or ICMP
-            ("[PROTOCOL] SRC -> DST"). Other packets (ARP, IPv6, other
-            IP protocols) are ignored.
+    Output: none; with --write, every packet is appended to the .pcap
+            file. Then one line is printed on stdout for an IP packet
+            carrying TCP ("[TCP] SRC:PORT -> DST:PORT | Flags: X"), UDP
+            or ICMP ("[PROTOCOL] SRC -> DST"). Other packets (ARP, IPv6,
+            other IP protocols) are saved but not printed.
     """
+    save_packet(packet)
     try:
         if not packet.haslayer(IP):
             return
@@ -152,8 +223,8 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
     Input: argv, the arguments to parse (None reads sys.argv), e.g.
            ["-i", "eth0", "-f", "icmp"].
-    Output: a Namespace with interface (str or None) and filter
-            (str or None). Wrong options print the usage and exit (2).
+    Output: a Namespace with interface, filter and write (each a str or
+            None). Wrong options print the usage and exit (2).
     """
     parser = argparse.ArgumentParser(
         description="PySniffer: capture and dissect live network traffic.",
@@ -162,6 +233,9 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
                         help="interface to sniff on (e.g. eth0)")
     parser.add_argument("-f", "--filter", default=None,
                         help='BPF filter string (e.g. "icmp", "tcp port 80")')
+    parser.add_argument("-w", "--write", default=None, metavar="FILE",
+                        help="save the packets to a .pcap file "
+                             "(e.g. output.pcap)")
     return parser.parse_args(argv)
 
 
@@ -177,7 +251,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("[ERROR] Root privileges required. Run: sudo ./sniffer.py",
               file=sys.stderr)
         return 1
-    success = start_sniffing(arguments.interface, arguments.filter)
+    if arguments.write and not open_pcap_writer(arguments.write):
+        return 1
+    try:
+        success = start_sniffing(arguments.interface, arguments.filter)
+    finally:
+        close_pcap_writer()
+    if success and arguments.write:
+        print(f"[INFO] Packets saved to {arguments.write}", flush=True)
     return 0 if success else 1
 
 
