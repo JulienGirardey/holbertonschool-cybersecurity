@@ -19,11 +19,26 @@ pip install -r requirements.txt
 ```
 
 ## 🚀 Usage
+Sniffing live traffic needs root privileges:
 ```bash
-$ ./sniffer.py
+$ sudo venv/bin/python sniffer.py
 [INFO] PySniffer initialized.
+Ether / IP / TCP 192.168.1.5:54321 > 1.1.1.1:http S
+Ether / IP / UDP 192.168.1.5:ntp > 8.8.8.8:ntp
+...
 ```
-Sniffing live traffic needs root privileges (`sudo`).
+`sniff(count=5, prn=packet_handler)` captures 5 packets. Scapy calls the
+callback `packet_handler(packet)` once for every packet, and it prints
+`packet.summary()`.
+
+## 🛡️ Error handling
+| Situation | Message |
+|-----------|---------|
+| Not root | `[ERROR] Root privileges required. Run: sudo ./sniffer.py` |
+| Permission refused by the OS | `[ERROR] Permission denied. Run PySniffer with sudo.` |
+| Scapy not installed | `[ERROR] Scapy is not installed. Run: pip install scapy` |
+| Ctrl+C | `[INFO] Capture stopped by user.` |
+| Unreadable packet | `[ERROR] Could not read packet: ...` (the capture goes on) |
 
 ## ⚖️ Legal
 Only sniff networks you own or are authorized to monitor.
@@ -31,7 +46,7 @@ Only sniff networks you own or are authorized to monitor.
 ## 📁 Files
 | File | Role |
 |------|------|
-| `sniffer.py` | Entry point of PySniffer |
+| `sniffer.py` | Entry point: `packet_handler()` callback + `sniff()` |
 | `requirements.txt` | Dependencies (`scapy`) |
 | `.gitignore` | Ignores `venv/`, Python caches and `.pcap` captures |
 | `README.md` | This documentation |
