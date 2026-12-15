@@ -7,7 +7,8 @@ function (packet_handler) finds its transport protocol (TCP, UDP or
 ICMP) by looking at its layers.
 Input: live network traffic (needs root privileges: run with sudo).
 Output: "[INFO] PySniffer initialized." then one line per IP packet on
-        stdout, e.g. "[TCP] 192.168.1.5 -> 142.250.1.1",
+        stdout, e.g. "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S"
+        or "[UDP] 192.168.1.5 -> 8.8.8.8",
         or an [ERROR] message on stderr if something goes wrong.
 """
 import os
@@ -48,16 +49,31 @@ def get_protocol_name(packet: Any) -> Optional[str]:
     return None
 
 
+def format_tcp(packet: Any) -> str:
+    """Describe a TCP packet with its ports and flags.
+
+    Input: packet, a Scapy packet that has IP and TCP layers.
+    Output: a line such as
+            "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S".
+            Flags are Scapy's letters: S (SYN), A (ACK), F (FIN),
+            R (RST), P (PSH), U (URG), e.g. "SA" for SYN-ACK.
+    """
+    ip_layer = packet[IP]
+    tcp_layer = packet[TCP]
+    return (f"[TCP] {ip_layer.src}:{tcp_layer.sport} -> "
+            f"{ip_layer.dst}:{tcp_layer.dport} | Flags: {tcp_layer.flags}")
+
+
 def packet_handler(packet: Any) -> None:
     """Print the protocol, source and destination of a captured packet.
 
     This is the callback given to sniff(prn=...): Scapy calls it once
     for every captured packet.
     Input: packet, a Scapy packet.
-    Output: none; prints "[PROTOCOL] SRC -> DST" on stdout for an IP
-            packet carrying TCP, UDP or ICMP, e.g.
-            "[UDP] 192.168.1.5 -> 8.8.8.8". Other packets (ARP, IPv6,
-            other IP protocols) are ignored.
+    Output: none; prints one line on stdout for an IP packet carrying
+            TCP ("[TCP] SRC:PORT -> DST:PORT | Flags: X"), UDP or ICMP
+            ("[PROTOCOL] SRC -> DST"). Other packets (ARP, IPv6, other
+            IP protocols) are ignored.
     """
     try:
         if not packet.haslayer(IP):
@@ -65,8 +81,12 @@ def packet_handler(packet: Any) -> None:
         protocol = get_protocol_name(packet)
         if protocol is None:
             return
-        ip_layer = packet[IP]
-        print(f"[{protocol}] {ip_layer.src} -> {ip_layer.dst}", flush=True)
+        if protocol == "TCP":
+            line = format_tcp(packet)
+        else:
+            ip_layer = packet[IP]
+            line = f"[{protocol}] {ip_layer.src} -> {ip_layer.dst}"
+        print(line, flush=True)
     except Exception as error:  # a malformed packet must not stop sniffing
         print(f"[ERROR] Could not read packet: {error}", file=sys.stderr)
 

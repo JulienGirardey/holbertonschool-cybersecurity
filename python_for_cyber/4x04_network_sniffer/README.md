@@ -23,7 +23,7 @@ Sniffing live traffic needs root privileges:
 ```bash
 $ sudo venv/bin/python sniffer.py
 [INFO] PySniffer initialized.
-[TCP] 192.168.1.5 -> 142.250.1.1
+[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S
 [UDP] 192.168.1.5 -> 8.8.8.8
 [ICMP] 192.168.1.5 -> 1.1.1.1
 ...
@@ -40,6 +40,19 @@ A Scapy packet is a stack of layers: `Ether / IP / TCP / Raw`.
 3. `packet[IP].src` and `packet[IP].dst`: the addresses, printed as `[PROTOCOL] SRC -> DST`.
 
 Any other IP protocol (GRE, ESP...) is ignored.
+
+## 🚩 TCP details
+For TCP, the line also shows the ports (`sport`, `dport`) and the flags:
+`[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S`
+
+| Flag | Name | Meaning |
+|------|------|---------|
+| `S` | SYN | Opens a connection |
+| `A` | ACK | Acknowledges data |
+| `SA` | SYN-ACK | The server accepts the connection |
+| `P` | PSH | Sends the data now |
+| `F` | FIN | Closes the connection |
+| `R` | RST | Resets (kills) the connection |
 
 ## 🛡️ Error handling
 | Situation | Message |
