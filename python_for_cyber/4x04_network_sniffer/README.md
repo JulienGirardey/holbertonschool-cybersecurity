@@ -143,13 +143,42 @@ For TCP, the line also shows the ports (`sport`, `dport`) and the flags:
 | `.pcap` file cannot be opened | `[ERROR] Cannot open '...': ...` |
 | Unreadable packet | `[ERROR] Could not read packet: ...` (the capture goes on) |
 
+## 🧱 Architecture: the `Sniffer` class
+```
+Sniffer(interface, filter_str, output_file, verbose=False)
+│  state: interface, filter_str, output_file, verbose,
+│         pcap_writer, packet_count          (no global variables)
+│
+├── start()                 open .pcap → sniff(...) → close .pcap (finally)
+│   └── _run_capture()      sniff(iface, filter, prn=self._process_packet)
+│                           + readable errors, "[INFO] Stopping capture..."
+├── _process_packet(pkt)    callback: save → summary line → hex dump
+├── _open_writer()          PcapWriter(output_file, append=True, sync=False)
+├── _save_packet(pkt)       writer.write(pkt)
+└── _close_writer()         writer.close() → "[INFO] Packets saved to ..."
+
+Pure helpers (no state): has_layer(), get_protocol_name(), format_tcp(),
+describe_packet(), print_hexdump()
+main(): parse_arguments() → root check → Sniffer(...).start()
+```
+```python
+from sniffer import Sniffer
+
+sniffer = Sniffer("eth0", "tcp port 80", "output.pcap", verbose=True)
+sniffer.start()   # runs until Ctrl+C
+```
+**Why a class?** The settings and the open file belong to one object, so
+two captures can run with different settings, and each part (capture,
+display, saving) can be tested alone. Methods starting with `_` are
+internal: only `start()` is meant to be called from outside.
+
 ## ⚖️ Legal
 Only sniff networks you own or are authorized to monitor.
 
 ## 📁 Files
 | File | Role |
 |------|------|
-| `sniffer.py` | Entry point: `sniff()` + `packet_handler()` callback (protocol dispatcher) |
+| `sniffer.py` | Entry point: the `Sniffer` class (capture, display, `.pcap`) and the CLI |
 | `requirements.txt` | Dependencies (`scapy`) |
 | `.gitignore` | Ignores `venv/`, Python caches and `.pcap` captures |
 | `README.md` | This documentation |
