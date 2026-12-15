@@ -81,6 +81,32 @@ def has_layer(packet: Any, layer: Any) -> bool:
         return False
 
 
+def read_field(sources: List[Any], field: str) -> Any:
+    """Read a header field from the first object that has it.
+
+    Input: sources, objects to look in, in order (e.g. the TCP layer,
+           then the whole packet); field, the field name (e.g. "sport").
+    Output: the field value, or None if no object has it.
+    """
+    for source in sources:
+        value = getattr(source, field, None)
+        if value is not None:
+            return value
+    return None
+
+
+def get_layer(packet: Any, layer: Any) -> Any:
+    """Return one layer of a packet, or the packet itself if impossible.
+
+    Input: packet, a Scapy packet; layer, a Scapy layer class (e.g. TCP).
+    Output: packet[layer], or the packet when that layer cannot be read.
+    """
+    try:
+        return packet[layer]
+    except Exception:  # no such layer, or packet[...] not supported
+        return packet
+
+
 def print_hexdump(packet: Any) -> None:
     """Print the raw bytes of a packet, like "tcpdump -X".
 
@@ -139,8 +165,9 @@ class PacketProcessor:
         Output: (source IP, destination IP), e.g. ("192.168.1.5",
                 "8.8.8.8").
         """
-        ip_layer = packet[IP]
-        return ip_layer.src, ip_layer.dst
+        sources = [get_layer(packet, IP), packet]
+        return (str(read_field(sources, "src")),
+                str(read_field(sources, "dst")))
 
     def describe(self, packet: Any) -> str:
         """Build the summary line of a packet (done by each subclass).
@@ -175,12 +202,22 @@ class TCPProcessor(PacketProcessor):
         Output: e.g. "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S".
                 Flags are Scapy's letters: S (SYN), A (ACK), F (FIN),
                 R (RST), P (PSH), U (URG), e.g. "SA" for SYN-ACK.
+                A field that cannot be read is left out, e.g.
+                "[TCP] 192.168.1.5 -> 1.1.1.1" without ports and flags.
         """
         source, destination = self.addresses(packet)
-        tcp_layer = packet[self.layer]
-        return (f"[{self.name}] {source}:{tcp_layer.sport} -> "
-                f"{destination}:{tcp_layer.dport} | "
-                f"Flags: {tcp_layer.flags}")
+        sources = [get_layer(packet, self.layer), packet]
+        source_port = read_field(sources, "sport")
+        destination_port = read_field(sources, "dport")
+        flags = read_field(sources, "flags")
+        if source_port is not None and destination_port is not None:
+            line = (f"[{self.name}] {source}:{source_port} -> "
+                    f"{destination}:{destination_port}")
+        else:
+            line = f"[{self.name}] {source} -> {destination}"
+        if flags is not None:
+            line += f" | Flags: {flags}"
+        return line
 
 
 class UDPProcessor(PacketProcessor):
