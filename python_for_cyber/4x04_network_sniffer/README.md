@@ -23,13 +23,23 @@ Sniffing live traffic needs root privileges:
 ```bash
 $ sudo venv/bin/python sniffer.py
 [INFO] PySniffer initialized.
-Ether / IP / TCP 192.168.1.5:54321 > 1.1.1.1:http S
-Ether / IP / UDP 192.168.1.5:ntp > 8.8.8.8:ntp
+[TCP] 192.168.1.5 -> 142.250.1.1
+[UDP] 192.168.1.5 -> 8.8.8.8
+[ICMP] 192.168.1.5 -> 1.1.1.1
 ...
 ```
 `sniff(count=5, prn=packet_handler)` captures 5 packets. Scapy calls the
-callback `packet_handler(packet)` once for every packet, and it prints
-`packet.summary()`.
+callback `packet_handler(packet)` once for every packet.
+
+## 🧅 Protocol dispatcher
+A Scapy packet is a stack of layers: `Ether / IP / TCP / Raw`.
+`packet_handler` reads them like this:
+
+1. `packet.haslayer(IP)`: no IP layer (ARP, IPv6...) means the packet is ignored.
+2. `packet.haslayer(TCP)`, then `UDP`, then `ICMP`: this gives the protocol.
+3. `packet[IP].src` and `packet[IP].dst`: the addresses, printed as `[PROTOCOL] SRC -> DST`.
+
+Any other IP protocol (GRE, ESP...) is ignored.
 
 ## 🛡️ Error handling
 | Situation | Message |
@@ -46,7 +56,7 @@ Only sniff networks you own or are authorized to monitor.
 ## 📁 Files
 | File | Role |
 |------|------|
-| `sniffer.py` | Entry point: `packet_handler()` callback + `sniff()` |
+| `sniffer.py` | Entry point: `sniff()` + `packet_handler()` callback (protocol dispatcher) |
 | `requirements.txt` | Dependencies (`scapy`) |
 | `.gitignore` | Ignores `venv/`, Python caches and `.pcap` captures |
 | `README.md` | This documentation |

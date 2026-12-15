@@ -2,22 +2,22 @@
 """PySniffer: a lightweight packet sniffer built with Scapy.
 
 Entry point of the tool. It captures a few packets on the default
-interface with Scapy's sniff() and prints a one-line summary of each
-one, using a callback function (packet_handler).
+interface with Scapy's sniff() and, for every packet, a callback
+function (packet_handler) finds its transport protocol (TCP, UDP or
+ICMP) by looking at its layers.
 Input: live network traffic (needs root privileges: run with sudo).
-Output: "[INFO] PySniffer initialized." then one summary line per
-        packet on stdout, e.g.
-        "Ether / IP / TCP 192.168.1.5:54321 > 1.1.1.1:http S",
+Output: "[INFO] PySniffer initialized." then one line per IP packet on
+        stdout, e.g. "[TCP] 192.168.1.5 -> 142.250.1.1",
         or an [ERROR] message on stderr if something goes wrong.
 """
 import os
 import sys
-from typing import Any
+from typing import Any, Optional
 
 try:
-    from scapy.all import sniff
+    from scapy.all import ICMP, IP, TCP, UDP, sniff
 except ImportError:
-    sniff = None
+    ICMP = IP = TCP = UDP = sniff = None
 
 INIT_MESSAGE = "[INFO] PySniffer initialized."
 PACKET_COUNT = 5
@@ -36,17 +36,37 @@ def has_root_privileges() -> bool:
     return os.geteuid() == 0
 
 
+def get_protocol_name(packet: Any) -> Optional[str]:
+    """Find the transport protocol carried by an IP packet.
+
+    Input: packet, a Scapy packet that has an IP layer.
+    Output: "TCP", "UDP" or "ICMP", or None for any other protocol.
+    """
+    for layer, name in ((TCP, "TCP"), (UDP, "UDP"), (ICMP, "ICMP")):
+        if packet.haslayer(layer):
+            return name
+    return None
+
+
 def packet_handler(packet: Any) -> None:
-    """Print a one-line summary of a captured packet.
+    """Print the protocol, source and destination of a captured packet.
 
     This is the callback given to sniff(prn=...): Scapy calls it once
     for every captured packet.
     Input: packet, a Scapy packet.
-    Output: none; prints packet.summary() on stdout, e.g.
-            "Ether / IP / UDP 192.168.1.5:ntp > 8.8.8.8:ntp".
+    Output: none; prints "[PROTOCOL] SRC -> DST" on stdout for an IP
+            packet carrying TCP, UDP or ICMP, e.g.
+            "[UDP] 192.168.1.5 -> 8.8.8.8". Other packets (ARP, IPv6,
+            other IP protocols) are ignored.
     """
     try:
-        print(packet.summary(), flush=True)
+        if not packet.haslayer(IP):
+            return
+        protocol = get_protocol_name(packet)
+        if protocol is None:
+            return
+        ip_layer = packet[IP]
+        print(f"[{protocol}] {ip_layer.src} -> {ip_layer.dst}", flush=True)
     except Exception as error:  # a malformed packet must not stop sniffing
         print(f"[ERROR] Could not read packet: {error}", file=sys.stderr)
 
