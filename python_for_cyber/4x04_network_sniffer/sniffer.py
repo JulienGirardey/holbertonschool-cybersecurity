@@ -27,6 +27,7 @@ Output: "[INFO] PySniffer initialized." then one line per IP packet on
 import argparse
 import os
 import queue
+import struct
 import sys
 import threading
 from typing import Any, Dict, List, Optional, Tuple
@@ -57,6 +58,10 @@ INIT_MESSAGE = "[INFO] PySniffer initialized."
 STOP_MESSAGE = "[INFO] Stopping capture..."
 # Put in the queue to tell the processor thread that the capture is over.
 STOP_SIGNAL = None
+# Errors a malformed or unexpected packet can raise while it is parsed,
+# printed or saved: they are reported, and the capture goes on.
+PACKET_ERRORS = (AttributeError, IndexError, KeyError, TypeError,
+                 ValueError, RuntimeError, OSError, struct.error, ScapyError)
 ALERT_MESSAGE = "[ALERT] Payload Match found!"
 
 
@@ -114,8 +119,8 @@ def get_layer(packet: Any, layer: Any) -> Any:
     """
     try:
         return packet[layer]
-    except Exception:  # no such layer, or packet[...] not supported
-        return packet
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return packet  # no such layer, or packet[...] not supported
 
 
 def get_payload_text(packet: Any) -> Optional[str]:
@@ -149,7 +154,7 @@ def payload_contains(packet: Any, search: Optional[str]) -> bool:
         return False
     try:
         payload = get_payload_text(packet)
-    except Exception:  # an unreadable payload is simply not a match
+    except PACKET_ERRORS:  # an unreadable payload is simply not a match
         return False
     return payload is not None and search in payload
 
@@ -323,12 +328,15 @@ class ICMPProcessor(PacketProcessor):
         return f"[{self.name}] {source} -> {destination}"
 
 
-class Sniffer:
+class Sniffer:  # pylint: disable=too-many-instance-attributes
     """A packet sniffer: captures, describes and saves live traffic.
 
     All the settings and the state of one capture live in the object
     (no global variables): the interface, the BPF filter, the .pcap file,
-    the verbose mode, the open .pcap writer and the packet counter.
+    the verbose mode, the search text, the open .pcap writer, the
+    statistics, the processors, the queue and the processor thread.
+    These 10 attributes are the real state of one capture, so pylint's
+    limit of 7 is disabled for this class only.
     Typical use:
         sniffer = Sniffer("eth0", "tcp port 80", "output.pcap")
         sniffer.start()      # runs until Ctrl+C
@@ -358,7 +366,6 @@ class Sniffer:
         self.verbose = verbose
         self.search = search
         self.pcap_writer: Optional[Any] = None
-        self.packet_count = 0
         # Packets seen per protocol; "Other" = ARP, IPv6, other IP
         # protocols and packets that cannot be read.
         self.stats: Dict[str, int] = {"TCP": 0, "UDP": 0, "ICMP": 0,
@@ -371,7 +378,16 @@ class Sniffer:
             TCPProcessor(search), UDPProcessor(search),
             ICMPProcessor(search)]
 
-    def _get_processor(self, packet: Any) -> Optional[PacketProcessor]:
+    @property
+    def packet_count(self) -> int:
+        """Total number of packets handled so far.
+
+        Input: none.
+        Output: the sum of the per-protocol counters in self.stats.
+        """
+        return sum(self.stats.values())
+
+    def get_processor(self, packet: Any) -> Optional[PacketProcessor]:
         """Choose the processor that handles a packet.
 
         Input: packet, a Scapy packet.
@@ -456,7 +472,7 @@ class Sniffer:
         """Processor thread loop: handle the packets of the queue.
 
         Input: none (reads self.queue).
-        Output: none; each packet goes to _handle_packet(), in capture
+        Output: none; each packet goes to handle_packet(), in capture
                 order. The loop ends on STOP_SIGNAL. An error on one
                 packet never stops the thread.
         """
@@ -465,8 +481,10 @@ class Sniffer:
             try:
                 if packet is STOP_SIGNAL:
                     return
-                self._handle_packet(packet)
-            except Exception as error:  # keep the thread alive
+                self.handle_packet(packet)
+            # Last safety net, on purpose: if this thread died, the queue
+            # would never be emptied and the program would hang on join().
+            except Exception as error:  # pylint: disable=broad-except
                 print(f"[ERROR] Could not process packet: {error}",
                       file=sys.stderr)
             finally:
@@ -549,14 +567,14 @@ class Sniffer:
         the capture never waits for the console. Called outside start()
         (no processor thread), the packet is handled at once.
         Input: packet, a Scapy packet.
-        Output: none; see _handle_packet() for what is printed.
+        Output: none; see handle_packet() for what is printed.
         """
         if self.worker is not None:
             self.queue.put(packet)
         else:
-            self._handle_packet(packet)
+            self.handle_packet(packet)
 
-    def _handle_packet(self, packet: Any) -> None:
+    def handle_packet(self, packet: Any) -> None:
         """Handle one captured packet: save it, describe it, dump it.
 
         Runs in the processor thread (or directly, see _process_packet).
@@ -574,11 +592,10 @@ class Sniffer:
                 3. In verbose mode, hexdump(packet) is printed after the
                    line, for every packet.
         """
-        self.packet_count += 1
         self._save_packet(packet)
         try:
-            processor = self._get_processor(packet)
-        except Exception:  # unreadable packet: counted as "Other"
+            processor = self.get_processor(packet)
+        except PACKET_ERRORS:  # unreadable packet: counted as "Other"
             processor = None
         self._count_packet(processor.name if processor else None)
         try:
@@ -586,12 +603,12 @@ class Sniffer:
                 processor.process(packet)
             else:  # no summary line, but the payload is still searched
                 print_alert_if_match(packet, self.search)
-        except Exception as error:  # a bad packet must not stop sniffing
+        except PACKET_ERRORS as error:  # a bad packet must not stop sniffing
             print(f"[ERROR] Could not read packet: {error}", file=sys.stderr)
         if self.verbose:
             try:
                 print_hexdump(packet)
-            except Exception as error:  # a bad dump must not stop sniffing
+            except PACKET_ERRORS as error:  # a bad dump must not stop sniffing
                 print(f"[ERROR] Could not dump packet: {error}",
                       file=sys.stderr)
 
@@ -634,7 +651,7 @@ class Sniffer:
             return
         try:
             self.pcap_writer.write(packet)
-        except Exception as error:  # a write error must not stop sniffing
+        except PACKET_ERRORS as error:  # a write error must not stop it
             print(f"[ERROR] Could not save packet: {error}", file=sys.stderr)
 
     def _close_writer(self) -> None:
@@ -660,10 +677,10 @@ def packet_handler(packet: Any) -> None:
     """Describe one packet with default settings (kept for old callers).
 
     Input: packet, a Scapy packet.
-    Output: none; same as Sniffer()._process_packet(packet): prints the
+    Output: none; same as Sniffer().handle_packet(packet): prints the
             summary line of the packet (no file, no hex dump).
     """
-    Sniffer()._process_packet(packet)
+    Sniffer().handle_packet(packet)
 
 
 def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:

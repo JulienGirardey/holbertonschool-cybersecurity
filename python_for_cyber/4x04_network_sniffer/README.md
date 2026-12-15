@@ -185,15 +185,16 @@ For TCP, the line also shows the ports (`sport`, `dport`) and the flags:
 ```
 Sniffer(interface, filter_str, output_file, verbose=False)
 │  state: interface, filter_str, output_file, verbose,
-│         pcap_writer, packet_count          (no global variables)
+│         search, pcap_writer, stats, processors, queue, worker
+│         packet_count = sum(stats) (property)   (no global variables)
 │
 ├── start()                 open .pcap → start thread 2 → sniff(...) → stop thread 2 → close .pcap
 │   └── _run_capture()      sniff(iface, filter, prn=self._process_packet)
 │                           + readable errors, "[INFO] Stopping capture..."
 ├── _process_packet(pkt)    callback (thread 1): queue.put(pkt)
-├── _process_queue()       thread 2: queue.get() → _handle_packet(pkt)
-├── _handle_packet(pkt)     save → count → processor.process() → hex dump
-├── _get_processor(pkt)    first processor whose can_process() is True
+├── _process_queue()       thread 2: queue.get() → handle_packet(pkt)
+├── handle_packet(pkt)     save → count → processor.process() → hex dump
+├── get_processor(pkt)    first processor whose can_process() is True
 ├── _open_writer()          PcapWriter(output_file, append=True, sync=False)
 ├── _save_packet(pkt)       writer.write(pkt)
 └── _close_writer()         writer.close() → "[INFO] Packets saved to ..."
@@ -222,7 +223,7 @@ and processing are split into two threads:
  Thread 1: sniffer (main)            Thread 2: "PacketProcessor"
  sniff(prn=_process_packet)          _process_queue()
    │ queue.put(packet)  ⚡ fast         │ packet = queue.get()
-   └──────────▶ [ Queue (FIFO) ] ───────┘ _handle_packet(packet)
+   └──────────▶ [ Queue (FIFO) ] ───────┘ handle_packet(packet)
                                           save → count → print → hexdump
  Ctrl+C → queue.put(STOP_SIGNAL) → join(): every queued packet is printed,
           then "[INFO] Stopping capture..." + statistics, then .pcap closed
@@ -252,7 +253,7 @@ has its own class. They all share the same interface:
       ports + flags  addresses      addresses
 ```
 ```python
-processor = sniffer._get_processor(packet)   # TCP, UDP or ICMP processor
+processor = sniffer.get_processor(packet)   # TCP, UDP or ICMP processor
 processor.process(packet)                    # same call for every protocol
 ```
 The `Sniffer` does not know which protocol it handles: it delegates.
@@ -284,6 +285,23 @@ assert line.startswith("[TCP] 1.1.1.1:") and ":80 |" in line
 | `TestArguments` | `-i`, `-f`, `-w`, `-v`, `-s` |
 
 Without Scapy, the tests that need it are skipped instead of failing.
+
+## ✨ Code quality
+```bash
+$ venv/bin/pip install pylint flake8
+$ venv/bin/python -m flake8 sniffer.py tests.py        # no output = no error
+$ venv/bin/python -m pylint sniffer.py tests.py
+Your code has been rated at 10.00/10
+```
+| Warning (before: 9.68/10) | Fix |
+|---------------------------|-----|
+| `broad-exception-caught` (×7) | Catch precise errors: `PACKET_ERRORS = (AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError, OSError, struct.error, Scapy_Exception)` |
+| `protected-access` (×6) | Methods used from outside are public: `get_processor()`, `handle_packet()` |
+| `too-many-instance-attributes` (11/7) | `packet_count` became a property (`sum(stats)`); the 10 others are the real state of a capture, so the rule is disabled for `Sniffer` only, with a comment |
+
+One `broad-except` is kept on purpose, with a comment: the last safety net
+of the processor thread. If that thread died, the queue would never be
+emptied and `join()` would wait forever.
 
 ## ⚖️ Legal
 Only sniff networks you own or are authorized to monitor.

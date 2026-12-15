@@ -177,13 +177,13 @@ class TestSniffer(unittest.TestCase):
     def test_delegates_to_right_processor(self) -> None:
         """Each packet goes to the processor of its protocol."""
         capture = sniffer.Sniffer()
-        self.assertIsInstance(capture._get_processor(IP() / TCP()),
+        self.assertIsInstance(capture.get_processor(IP() / TCP()),
                               sniffer.TCPProcessor)
-        self.assertIsInstance(capture._get_processor(IP() / UDP()),
+        self.assertIsInstance(capture.get_processor(IP() / UDP()),
                               sniffer.UDPProcessor)
-        self.assertIsInstance(capture._get_processor(IP() / ICMP()),
+        self.assertIsInstance(capture.get_processor(IP() / ICMP()),
                               sniffer.ICMPProcessor)
-        self.assertIsNone(capture._get_processor(Ether() / ARP()))
+        self.assertIsNone(capture.get_processor(Ether() / ARP()))
 
     def test_start_counts_packets_and_stops_cleanly(self) -> None:
         """start() passes the options to sniff() and fills the stats."""
@@ -216,7 +216,7 @@ class TestSniffer(unittest.TestCase):
     def test_verbose_calls_hexdump(self) -> None:
         """In verbose mode, hexdump() runs once per packet."""
         with mock.patch.object(sniffer, "hexdump") as fake_hexdump:
-            run_silently(sniffer.Sniffer(verbose=True)._process_packet,
+            run_silently(sniffer.Sniffer(verbose=True).handle_packet,
                          IP() / TCP())
         fake_hexdump.assert_called_once()
 
