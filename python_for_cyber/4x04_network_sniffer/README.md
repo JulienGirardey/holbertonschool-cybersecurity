@@ -33,6 +33,32 @@ $ sudo venv/bin/python sniffer.py
 like `tail -f`, until you press **Ctrl+C**. Scapy calls the callback
 `packet_handler(packet)` once for every packet.
 
+## 🎛️ Options
+| Option | Role | Example |
+|--------|------|---------|
+| `-i`, `--interface` | Interface to sniff on (default: Scapy's default one) | `-i eth0` |
+| `-f`, `--filter` | BPF filter: only matching packets are captured | `-f "tcp port 80"` |
+
+```bash
+$ sudo ./sniffer.py --filter "icmp"          # only ping packets
+$ sudo ./sniffer.py -i eth0 -f "tcp port 80"  # only HTTP on eth0
+```
+Both values are passed to `sniff(iface=..., filter=..., prn=packet_handler)`.
+
+## 🧪 BPF filters (Berkeley Packet Filter)
+The filter runs **in the kernel**, before Python: unwanted packets never
+reach the script, so it stays fast on a busy network.
+
+| Filter | Captures |
+|--------|----------|
+| `icmp` | Ping packets |
+| `tcp port 80` | HTTP traffic |
+| `udp port 53` | DNS queries |
+| `host 10.0.0.1` | Traffic to or from 10.0.0.1 |
+| `src host 192.168.1.5` | Traffic sent by 192.168.1.5 |
+| `tcp and not port 22` | TCP except SSH |
+| `tcp[tcpflags] & tcp-syn != 0` | Packets with the SYN flag |
+
 ## 🧅 Protocol dispatcher
 A Scapy packet is a stack of layers: `Ether / IP / TCP / Raw`.
 `packet_handler` reads them like this:
@@ -63,6 +89,8 @@ For TCP, the line also shows the ports (`sport`, `dport`) and the flags:
 | Permission refused by the OS | `[ERROR] Permission denied. Run PySniffer with sudo.` |
 | Scapy not installed | `[ERROR] Scapy is not installed. Run: pip install scapy` |
 | Ctrl+C | `[INFO] Stopping capture...` (clean exit, code 0) |
+| Invalid BPF filter | `[ERROR] Invalid BPF filter '...': ...` |
+| Unknown interface | `[ERROR] Invalid interface '...': ...` |
 | Unreadable packet | `[ERROR] Could not read packet: ...` (the capture goes on) |
 
 ## ⚖️ Legal

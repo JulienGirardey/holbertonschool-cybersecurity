@@ -6,16 +6,19 @@ with Scapy's sniff(), without stopping, until the user presses Ctrl+C.
 For every packet, a callback
 function (packet_handler) finds its transport protocol (TCP, UDP or
 ICMP) by looking at its layers.
-Input: live network traffic (needs root privileges: run with sudo).
+Usage: sudo ./sniffer.py [-i INTERFACE] [-f "BPF FILTER"]
+Input: live network traffic (needs root privileges: run with sudo);
+       optional interface (-i eth0) and BPF filter (-f "tcp port 80").
 Output: "[INFO] PySniffer initialized." then one line per IP packet on
         stdout, e.g. "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S"
         or "[UDP] 192.168.1.5 -> 8.8.8.8",
         and "[INFO] Stopping capture..." when the user presses Ctrl+C,
         or an [ERROR] message on stderr if something goes wrong.
 """
+import argparse
 import os
 import sys
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 try:
     import scapy.all as scapy_all
@@ -28,6 +31,7 @@ IP = getattr(scapy_all, "IP", None)
 TCP = getattr(scapy_all, "TCP", None)
 UDP = getattr(scapy_all, "UDP", None)
 ICMP = getattr(scapy_all, "ICMP", None)
+ScapyError = getattr(scapy_all, "Scapy_Exception", RuntimeError)
 
 INIT_MESSAGE = "[INFO] PySniffer initialized."
 STOP_MESSAGE = "[INFO] Stopping capture..."
@@ -100,29 +104,42 @@ def packet_handler(packet: Any) -> None:
         print(f"[ERROR] Could not read packet: {error}", file=sys.stderr)
 
 
-def start_sniffing() -> bool:
+def start_sniffing(interface: Optional[str] = None,
+                   bpf_filter: Optional[str] = None) -> bool:
     """Capture packets forever and describe each one, until Ctrl+C.
 
     sniff() has no count: it runs like "tail -f". Ctrl+C raises
     KeyboardInterrupt; Scapy may also catch it itself and simply return.
     In both cases the capture ends cleanly with STOP_MESSAGE.
-    Input: none.
+    Input: interface, the network interface to listen on (e.g. "eth0"),
+           None for Scapy's default one;
+           bpf_filter, a BPF filter string (e.g. "tcp port 80"), None to
+           capture everything. The kernel applies the filter, so unwanted
+           packets never reach Python.
     Output: True if the capture ran and was stopped (Ctrl+C), False if it
-            failed (Scapy missing, no root privileges, network error);
-            the error is printed on stderr.
+            failed (Scapy missing, no root privileges, unknown interface,
+            invalid filter, network error); the error is printed on stderr.
     """
     if sniff is None:
         print("[ERROR] Scapy is not installed. Run: pip install scapy",
               file=sys.stderr)
         return False
     try:
-        sniff(prn=packet_handler)
+        sniff(iface=interface, filter=bpf_filter, prn=packet_handler)
     except PermissionError:
         print("[ERROR] Permission denied. Run PySniffer with sudo.",
               file=sys.stderr)
         return False
     except KeyboardInterrupt:
         pass
+    except ScapyError as error:
+        print(f"[ERROR] Invalid BPF filter '{bpf_filter}': {error}",
+              file=sys.stderr)
+        return False
+    except ValueError as error:
+        print(f"[ERROR] Invalid interface '{interface}': {error}",
+              file=sys.stderr)
+        return False
     except (OSError, RuntimeError) as error:
         print(f"[ERROR] Capture failed: {error}", file=sys.stderr)
         return False
@@ -130,18 +147,38 @@ def start_sniffing() -> bool:
     return True
 
 
-def main() -> int:
-    """Start PySniffer: check privileges, then sniff until Ctrl+C.
+def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    """Read the command-line options.
 
-    Input: none.
+    Input: argv, the arguments to parse (None reads sys.argv), e.g.
+           ["-i", "eth0", "-f", "icmp"].
+    Output: a Namespace with interface (str or None) and filter
+            (str or None). Wrong options print the usage and exit (2).
+    """
+    parser = argparse.ArgumentParser(
+        description="PySniffer: capture and dissect live network traffic.",
+        epilog='Example: sudo ./sniffer.py -i eth0 -f "tcp port 80"')
+    parser.add_argument("-i", "--interface", default=None,
+                        help="interface to sniff on (e.g. eth0)")
+    parser.add_argument("-f", "--filter", default=None,
+                        help='BPF filter string (e.g. "icmp", "tcp port 80")')
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Start PySniffer: read options, check privileges, sniff until Ctrl+C.
+
+    Input: argv, the command-line arguments (None reads sys.argv).
     Output: the exit code: 0 on success, 1 on error.
     """
+    arguments = parse_arguments(argv)
     print(INIT_MESSAGE, flush=True)
     if not has_root_privileges():
         print("[ERROR] Root privileges required. Run: sudo ./sniffer.py",
               file=sys.stderr)
         return 1
-    return 0 if start_sniffing() else 1
+    success = start_sniffing(arguments.interface, arguments.filter)
+    return 0 if success else 1
 
 
 if __name__ == "__main__":
