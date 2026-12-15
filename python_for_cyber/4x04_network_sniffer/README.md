@@ -27,9 +27,11 @@ $ sudo venv/bin/python sniffer.py
 [UDP] 192.168.1.5 -> 8.8.8.8
 [ICMP] 192.168.1.5 -> 1.1.1.1
 ...
+^C[INFO] Stopping capture...
 ```
-`sniff(count=5, prn=packet_handler)` captures 5 packets. Scapy calls the
-callback `packet_handler(packet)` once for every packet.
+`sniff(prn=packet_handler)` has no `count`: it captures packets forever,
+like `tail -f`, until you press **Ctrl+C**. Scapy calls the callback
+`packet_handler(packet)` once for every packet.
 
 ## 🧅 Protocol dispatcher
 A Scapy packet is a stack of layers: `Ether / IP / TCP / Raw`.
@@ -60,7 +62,7 @@ For TCP, the line also shows the ports (`sport`, `dport`) and the flags:
 | Not root | `[ERROR] Root privileges required. Run: sudo ./sniffer.py` |
 | Permission refused by the OS | `[ERROR] Permission denied. Run PySniffer with sudo.` |
 | Scapy not installed | `[ERROR] Scapy is not installed. Run: pip install scapy` |
-| Ctrl+C | `[INFO] Capture stopped by user.` |
+| Ctrl+C | `[INFO] Stopping capture...` (clean exit, code 0) |
 | Unreadable packet | `[ERROR] Could not read packet: ...` (the capture goes on) |
 
 ## ⚖️ Legal
