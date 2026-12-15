@@ -6,10 +6,11 @@ with Scapy's sniff(), without stopping, until the user presses Ctrl+C.
 For every packet, a callback
 function (packet_handler) finds its transport protocol (TCP, UDP or
 ICMP) by looking at its layers.
-Usage: sudo ./sniffer.py [-i INTERFACE] [-f "BPF FILTER"] [-w FILE.pcap]
+Usage: sudo ./sniffer.py [-i IFACE] [-f "BPF FILTER"] [-w FILE.pcap] [-v]
 Input: live network traffic (needs root privileges: run with sudo);
        optional interface (-i eth0), BPF filter (-f "tcp port 80") and
-       output file (-w capture.pcap) to save the packets for Wireshark.
+       output file (-w capture.pcap) to save the packets for Wireshark;
+       verbose mode (-v) to also print the hex dump of each packet.
 Output: "[INFO] PySniffer initialized." then one line per IP packet on
         stdout, e.g. "[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: S"
         or "[UDP] 192.168.1.5 -> 8.8.8.8",
@@ -37,6 +38,10 @@ try:
     from scapy.utils import PcapWriter
 except ImportError:
     PcapWriter = getattr(scapy_all, "PcapWriter", None)
+try:
+    from scapy.utils import hexdump
+except ImportError:
+    hexdump = getattr(scapy_all, "hexdump", None)
 
 INIT_MESSAGE = "[INFO] PySniffer initialized."
 STOP_MESSAGE = "[INFO] Stopping capture..."
@@ -45,6 +50,9 @@ STOP_MESSAGE = "[INFO] Stopping capture..."
 # (None when --write is not used). Opening the file for every packet
 # would be slow: PcapWriter keeps it open and buffers the writes.
 pcap_writer: Optional[Any] = None
+
+# Verbose mode (-v): print the hex dump of each packet after its line.
+verbose: bool = False
 
 
 def has_root_privileges() -> bool:
@@ -146,6 +154,26 @@ def save_packet(packet: Any) -> None:
         print(f"[ERROR] Could not save packet: {error}", file=sys.stderr)
 
 
+def print_hexdump(packet: Any) -> None:
+    """Print the raw bytes of a packet, like "tcpdump -X".
+
+    Each line shows an offset, the bytes in hexadecimal and the same
+    bytes as ASCII text, e.g.
+    "0000  45 00 00 28 00 01 00 00 40 06 ...  E..(....@.".
+    Input: packet, a Scapy packet.
+    Output: none; the hex dump is printed on stdout (an [ERROR] on
+            stderr if Scapy's hexdump() is not available).
+    """
+    if hexdump is None:
+        print("[ERROR] hexdump() is not available (is Scapy installed?).",
+              file=sys.stderr)
+        return
+    dump = hexdump(packet)  # Scapy prints it itself and returns None
+    if isinstance(dump, str):
+        print(dump)
+    sys.stdout.flush()
+
+
 def packet_handler(packet: Any) -> None:
     """Save a captured packet and print its protocol, source, destination.
 
@@ -156,7 +184,8 @@ def packet_handler(packet: Any) -> None:
             file. Then one line is printed on stdout for an IP packet
             carrying TCP ("[TCP] SRC:PORT -> DST:PORT | Flags: X"), UDP
             or ICMP ("[PROTOCOL] SRC -> DST"). Other packets (ARP, IPv6,
-            other IP protocols) are saved but not printed.
+            other IP protocols) are saved but not printed. In verbose
+            mode, the hex dump of the packet follows its line.
     """
     save_packet(packet)
     try:
@@ -171,6 +200,8 @@ def packet_handler(packet: Any) -> None:
             ip_layer = packet[IP]
             line = f"[{protocol}] {ip_layer.src} -> {ip_layer.dst}"
         print(line, flush=True)
+        if verbose:
+            print_hexdump(packet)
     except Exception as error:  # a malformed packet must not stop sniffing
         print(f"[ERROR] Could not read packet: {error}", file=sys.stderr)
 
@@ -224,7 +255,8 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
     Input: argv, the arguments to parse (None reads sys.argv), e.g.
            ["-i", "eth0", "-f", "icmp"].
     Output: a Namespace with interface, filter and write (each a str or
-            None). Wrong options print the usage and exit (2).
+            None) and verbose (bool). Wrong options print the usage and
+            exit (2).
     """
     parser = argparse.ArgumentParser(
         description="PySniffer: capture and dissect live network traffic.",
@@ -236,6 +268,9 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("-w", "--write", default=None, metavar="FILE",
                         help="save the packets to a .pcap file "
                              "(e.g. output.pcap)")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="print the hex dump of each packet "
+                             "(like tcpdump -X)")
     return parser.parse_args(argv)
 
 
@@ -245,7 +280,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     Input: argv, the command-line arguments (None reads sys.argv).
     Output: the exit code: 0 on success, 1 on error.
     """
+    global verbose
     arguments = parse_arguments(argv)
+    verbose = arguments.verbose
     print(INIT_MESSAGE, flush=True)
     if not has_root_privileges():
         print("[ERROR] Root privileges required. Run: sudo ./sniffer.py",

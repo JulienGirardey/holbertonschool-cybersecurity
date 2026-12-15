@@ -39,6 +39,7 @@ like `tail -f`, until you press **Ctrl+C**. Scapy calls the callback
 | `-i`, `--interface` | Interface to sniff on (default: Scapy's default one) | `-i eth0` |
 | `-f`, `--filter` | BPF filter: only matching packets are captured | `-f "tcp port 80"` |
 | `-w`, `--write` | Save the packets to a `.pcap` file (for Wireshark) | `-w output.pcap` |
+| `-v`, `--verbose` | Print the hex dump of each packet (like `tcpdump -X`) | `-v` |
 
 ```bash
 $ sudo ./sniffer.py --filter "icmp"          # only ping packets
@@ -71,6 +72,24 @@ network. The better way:
 The file is opened in **append** mode: a new capture is added to the end
 of an existing `.pcap` file. Every captured packet is saved, even the
 ones that are not printed (ARP, IPv6...).
+
+## 🔬 Verbose mode (hex dump)
+With `-v`, each line is followed by `hexdump(packet)`: the raw bytes, like
+`tcpdump -X`.
+```
+[TCP] 192.168.1.5:49812 -> 1.1.1.1:80 | Flags: PA
+0000  45 00 00 38 00 01 00 00 40 06 B7 10 C0 A8 01 05  E..8....@.......
+0010  01 01 01 01 C2 94 00 50 00 00 00 00 00 00 00 00  .......P........
+0020  50 18 20 00 37 92 00 00 47 45 54 20 2F 20 48 54  P. .7...GET / HT
+0030  54 50 2F 31 2E 31 0D 0A                          TP/1.1..
+```
+| Column | Meaning |
+|--------|---------|
+| `0000` | Offset: position of the first byte of the line |
+| `45 00 00 38 ...` | 16 bytes in hexadecimal (`45` = IPv4, header of 20 bytes) |
+| `E..8....@...` | The same bytes as text (`.` = not printable) |
+
+Clear-text protocols (HTTP, FTP, Telnet) can be read in the last column.
 
 ## 🧪 BPF filters (Berkeley Packet Filter)
 The filter runs **in the kernel**, before Python: unwanted packets never
